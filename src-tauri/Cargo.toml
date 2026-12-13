@@ -1,7 +1,7 @@
 [package]
 name = "shardbrowser-launcher"
-version = "2.1.6"
-description = "ShardBrowser Launcher: profiles, proxies, fingerprints and automation for the ShardBrowser engine."
+version = "2.1.8"
+description = "HBrowser: profiles, proxies, fingerprints and multi-platform publisher."
 authors = ["ShardBrowser contributors"]
 edition = "2021"
 
@@ -17,7 +17,7 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 [features]
 # On by default; `--no-default-features` builds a launcher with no automation
 # section at all, backend and UI both.
-default = ["automation"]
+default = []
 automation = ["dep:wasmtime", "dep:wreq", "dep:wreq-util", "dep:postgres", "dep:mysql", "dep:mongodb"]
 
 [dev-dependencies]
@@ -46,7 +46,7 @@ postgres = { version = "0.19", optional = true }
 mysql = { version = "28", optional = true, default-features = false, features = ["minimal-rust", "rustls"] }
 mongodb = { version = "3", optional = true, features = ["sync"] }
 
-tauri = { version = "2", features = ["tray-icon"] }
+tauri = { version = "2", features = ["tray-icon", "custom-protocol"] }
 tauri-plugin-opener = "2"
 tauri-plugin-dialog = "2"
 tauri-plugin-clipboard-manager = "2"
@@ -126,6 +126,8 @@ libc = "0.2"
 [target.'cfg(windows)'.dependencies]
 aes-gcm = "0.10"
 getrandom = "0.2"
+winvd = "0.0.49"
+windows_vdesk = { package = "windows", version = "0.58", default-features = false, features = ["Win32_Foundation"] }
 windows-sys = { version = "0.59", features = [
     "Win32_Foundation",            # HLOCAL + LocalFree live here in 0.59
     "Win32_Security",              # CreateJobObjectW's attributes

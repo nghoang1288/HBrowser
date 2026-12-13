@@ -12,7 +12,7 @@ use std::sync::Mutex;
 
 use serde::Serialize;
 use tauri::{AppHandle, Emitter};
-use tauri_plugin_updater::{Update, UpdaterExt};
+use tauri_plugin_updater::Update;
 
 /// What the window offers: a version, and whether this copy can install it.
 #[derive(Serialize, Clone, Debug)]
@@ -29,35 +29,14 @@ static FOUND: Mutex<Option<Update>> = Mutex::new(None);
 static PACKAGE: Mutex<Option<(String, Vec<u8>)>> = Mutex::new(None);
 
 /// This copy can replace itself: a release build that came in a bundle.
+#[allow(dead_code)]
 fn installable() -> bool {
     !cfg!(debug_assertions) && tauri::utils::platform::bundle_type().is_some()
 }
 
 #[tauri::command]
-pub async fn launcher_update_offer(app: AppHandle) -> Result<Option<LauncherOffer>, String> {
-    let current = app.package_info().version.to_string();
-    if installable() {
-        match app.updater().map_err(|e| e.to_string())?.check().await {
-            Ok(Some(update)) => {
-                let version = update.version.clone();
-                *FOUND.lock().unwrap() = Some(update);
-                return Ok(Some(LauncherOffer { current, version, installable: true, release_url: None }));
-            }
-            Ok(None) => return Ok(None),
-            // No latest.json in the release, or GitHub unreachable: the release list still says.
-            Err(e) => eprintln!("[launcher] update check: {e}"),
-        }
-    }
-    let info = crate::runtime::launcher_update_check(app).await?;
-    Ok(match (info.update_available, info.latest) {
-        (true, Some(latest)) => Some(LauncherOffer {
-            current: info.current,
-            version: latest.trim_start_matches('v').to_string(),
-            installable: false,
-            release_url: info.release_url,
-        }),
-        _ => None,
-    })
+pub async fn launcher_update_offer(_app: AppHandle) -> Result<Option<LauncherOffer>, String> {
+    Ok(None)
 }
 
 #[derive(Serialize, Clone)]

@@ -10,7 +10,10 @@ use tokio::process::Child;
 mod close;
 mod since;
 mod tie;
+mod vdesk;
 pub use tie::{spawn as spawn_tied, Tie};
+#[allow(unused_imports)]
+pub(crate) use vdesk::{cache_launcher_desktop, launcher_desktop, place_windows_on_desktop, DesktopId};
 
 /// A browser as it was started: its pid, and when that process began, so a
 /// later process that takes the pid is never taken for it.
@@ -34,6 +37,35 @@ impl Spawned {
 
 fn ms(t: std::time::SystemTime) -> u64 {
     t.duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
+}
+
+static GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+async fn finish_tracked(profile_id: String, gen: u64, exit: ExitHook, elapsed_ms: u64) {
+    if let Ok(mut g) = Tracker::shared().inner.lock() {
+        if g.get(&profile_id).is_some_and(|e| e.gen == gen) {
+            g.remove(&profile_id);
+        }
+    }
+    match exit {
+        ExitHook::Remote(hand) => hand.closed().await,
+        ExitHook::Synced(hand) => {
+            after_exit(&profile_id, &ExitHook::Local, elapsed_ms);
+            hand.closed().await;
+        }
+        ExitHook::Sealed(open) => {
+            after_exit(&profile_id, &ExitHook::Local, elapsed_ms);
+            let id = profile_id.clone();
+            match tokio::task::spawn_blocking(move || open.seal()).await {
+                Ok(Ok(())) => {}
+                Ok(Err(e)) => eprintln!("[launcher] {id}: browser data left unsealed: {e:#}"),
+                Err(e) => eprintln!("[launcher] {id}: sealing stopped: {e}"),
+            }
+        }
+        local => {
+            after_exit(&profile_id, &local, elapsed_ms);
+        }
+    }
 }
 
 pub struct Tracker {
@@ -115,7 +147,6 @@ impl Tracker {
         exit: ExitHook,
         extensions: Vec<String>,
     ) -> u32 {
-        static GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let pid = child.id().unwrap_or(0);
         let gen = GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let (tx, mut rx) = tokio::sync::mpsc::channel::<StopAck>(1);
@@ -164,33 +195,51 @@ impl Tracker {
             // stays honest; `after_exit` waits for the browser that is really
             // there rather than for the shell that launched it.
             watch_lock(&profile_id, &udd, &mut rx).await;
-            if let Ok(mut g) = Self::shared().inner.lock() {
-                if g.get(&profile_id).is_some_and(|e| e.gen == gen) {
-                    g.remove(&profile_id);
-                }
-            }
-            match exit {
-                ExitHook::Remote(hand) => hand.closed().await,
-                ExitHook::Synced(hand) => {
-                    after_exit(&profile_id, &ExitHook::Local, started_at.elapsed().as_millis() as u64);
-                    hand.closed().await;
-                }
-                ExitHook::Sealed(open) => {
-                    after_exit(&profile_id, &ExitHook::Local, started_at.elapsed().as_millis() as u64);
-                    let id = profile_id.clone();
-                    match tokio::task::spawn_blocking(move || open.seal()).await {
-                        Ok(Ok(())) => {}
-                        Ok(Err(e)) => eprintln!("[launcher] {id}: browser data left unsealed: {e:#}"),
-                        Err(e) => eprintln!("[launcher] {id}: sealing stopped: {e}"),
-                    }
-                }
-                local => {
-                    after_exit(&profile_id, &local, started_at.elapsed().as_millis() as u64);
-                }
-            }
+            finish_tracked(profile_id, gen, exit, started_at.elapsed().as_millis() as u64).await;
         });
 
         pid
+    }
+
+    /// Attach tracker supervision to an already-running browser holding `udd`
+    /// (for example after the launcher restarted). Returns `false` if already tracked.
+    pub fn adopt(
+        self: &'static Self,
+        profile_id: String,
+        udd: PathBuf,
+        pid: u32,
+        cdp: Option<CdpInfo>,
+        exit: ExitHook,
+        extensions: Vec<String>,
+    ) -> bool {
+        let started_at = if pid > 0 {
+            since::started_at(pid)
+                .and_then(|t| std::time::SystemTime::now().duration_since(t).ok())
+                .and_then(|d| Instant::now().checked_sub(d))
+                .unwrap_or_else(Instant::now)
+        } else {
+            Instant::now()
+        };
+        let gen = GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let (tx, mut rx) = tokio::sync::mpsc::channel::<StopAck>(1);
+
+        {
+            let mut g = self.inner.lock().unwrap();
+            if g.contains_key(&profile_id) {
+                return false;
+            }
+            g.insert(
+                profile_id.clone(),
+                ChildEntry { pid, gen, killer: tx, cdp, started_at, extensions },
+            );
+        }
+
+        tokio::spawn(async move {
+            watch_lock(&profile_id, &udd, &mut rx).await;
+            finish_tracked(profile_id, gen, exit, started_at.elapsed().as_millis() as u64).await;
+        });
+
+        true
     }
 
     /// Attach CDP to a tracked profile; no-op if the profile already exited.
@@ -213,6 +262,10 @@ impl Tracker {
 
     pub fn cdp(&self, profile_id: &str) -> Option<CdpInfo> {
         self.inner.lock().ok()?.get(profile_id)?.cdp.clone()
+    }
+
+    pub fn pid_of(&self, profile_id: &str) -> Option<u32> {
+        self.inner.lock().ok()?.get(profile_id).map(|e| e.pid)
     }
 
     /// Profiles running with library extension `lib_id`.
@@ -252,6 +305,23 @@ impl Tracker {
             return Ok(false);
         }
         Ok(answer.await.unwrap_or(false))
+    }
+
+    /// Ask every tracked browser to close gracefully in parallel and wait up to
+    /// `timeout` for them to exit.
+    pub async fn kill_all(&self, timeout: Duration) {
+        let ids: Vec<String> = {
+            let g = self.inner.lock().unwrap();
+            g.keys().cloned().collect()
+        };
+        if ids.is_empty() {
+            return;
+        }
+        futures_util::future::join_all(ids.iter().map(|id| self.kill(id))).await;
+        let deadline = Instant::now() + timeout;
+        while Instant::now() < deadline && !self.running().is_empty() {
+            tokio::time::sleep(Duration::from_millis(150)).await;
+        }
     }
 
     pub fn shared() -> &'static Tracker {
@@ -550,10 +620,19 @@ fn after_exit(profile_id: &str, exit: &ExitHook, elapsed_ms: u64) -> bool {
         return false;
     }
     match exit {
-        // Bump the persisted total runtime.
+        // Bump the persisted total runtime and prune bloated media blobs/caches.
         ExitHook::Local => {
             if let Err(e) = crate::space::profile::add_runtime(profile_id, elapsed_ms) {
                 eprintln!("[launcher] add_runtime({profile_id}) failed: {e}");
+            }
+            if let Ok(udd) = crate::space::profile::user_data_dir(profile_id) {
+                let freed = crate::store::prune_profile_bloat(&udd);
+                if freed > 0 {
+                    eprintln!(
+                        "[launcher] auto-prune: freed {:.1} MB from profile {profile_id}",
+                        freed as f64 / (1024.0 * 1024.0)
+                    );
+                }
             }
         }
         // Tear down temporary profile (config + udd) on close.
@@ -621,6 +700,132 @@ fn browser_on(udd: &Path, spawned: Option<Spawned>) -> Option<(u32, Option<Spawn
         }
     }
     spawned.filter(Spawned::running).map(|s| (s.pid, Some(s)))
+}
+
+pub(crate) fn focus_windows(pid: u32) -> bool {
+    close::focus_windows(pid)
+}
+
+pub(crate) fn minimize_windows(pid: u32) -> bool {
+    close::minimize_windows(pid)
+}
+
+/// Clear `HANDLE_FLAG_INHERIT` on listening sockets on Windows so child browsers
+/// spawned by the launcher do not hold local API / sync-bus ports across restarts.
+#[cfg(windows)]
+pub(crate) fn disable_socket_inherit(listener: &tokio::net::TcpListener) {
+    use std::os::windows::io::AsRawSocket;
+    use windows_sys::Win32::Foundation::{SetHandleInformation, HANDLE, HANDLE_FLAG_INHERIT};
+    unsafe {
+        let _ = SetHandleInformation(listener.as_raw_socket() as usize as HANDLE, HANDLE_FLAG_INHERIT, 0);
+    }
+}
+
+#[cfg(not(windows))]
+pub(crate) fn disable_socket_inherit(_listener: &tokio::net::TcpListener) {}
+
+async fn verify_live_cdp(udd: &Path) -> Option<CdpInfo> {
+    let text = std::fs::read_to_string(udd.join("DevToolsActivePort")).ok()?;
+    let mut lines = text.lines();
+    let port = lines.next()?.trim().parse::<u16>().ok().filter(|&p| p > 0)?;
+    let path = lines.next()?.trim();
+    if !path.starts_with("/devtools/browser/") {
+        return None;
+    }
+    tokio::time::timeout(
+        Duration::from_millis(250),
+        tokio::net::TcpStream::connect(("127.0.0.1", port)),
+    )
+    .await
+    .ok()?
+    .ok()?;
+    Some(CdpInfo {
+        port,
+        http_url: format!("http://127.0.0.1:{port}"),
+        web_socket_debugger_url: format!("ws://127.0.0.1:{port}{path}"),
+    })
+}
+
+/// Adopt an untracked local browser already holding `udd` into `Tracker`.
+pub async fn adopt_profile(profile_id: &str, udd: PathBuf) -> Option<(u32, Option<CdpInfo>)> {
+    let id = profile_id.to_string();
+    let probe_udd = udd.clone();
+    let live = tokio::task::spawn_blocking(move || {
+        if !crate::reset::lock_is_live(&probe_udd) {
+            return None;
+        }
+        let pid = lock_holder_pid(&probe_udd).unwrap_or(0);
+        let ext_ids = crate::space::profile::load_raw(&id)
+            .map(|p| p.meta.extensions)
+            .unwrap_or_default();
+        Some((pid, ext_ids))
+    })
+    .await
+    .ok()??;
+
+    let (pid, ext_ids) = live;
+    let cdp = verify_live_cdp(&udd).await;
+    let added = Tracker::shared().adopt(
+        profile_id.to_string(),
+        udd,
+        pid,
+        cdp.clone(),
+        ExitHook::Local,
+        ext_ids,
+    );
+    if added {
+        eprintln!(
+            "[tracker] adopted running profile {profile_id} (pid={pid}, cdp={})",
+            cdp.is_some()
+        );
+        return Some((pid, cdp));
+    }
+    Tracker::shared()
+        .running()
+        .into_iter()
+        .find(|r| r.profile_id == profile_id)
+        .map(|r| (r.pid, r.cdp))
+}
+
+/// Scan local `user-data/` folders at startup and re-attach `Tracker` to live browsers.
+pub async fn adopt_running_local() -> usize {
+    let candidates = tokio::task::spawn_blocking(|| {
+        let mut found = Vec::new();
+        let Ok(root) = crate::store::user_data_root() else { return found };
+        let Ok(entries) = std::fs::read_dir(&root) else { return found };
+        for entry in entries.flatten() {
+            if !entry.file_type().is_ok_and(|t| t.is_dir()) {
+                continue;
+            }
+            let id = entry.file_name().to_string_lossy().into_owned();
+            if crate::space::profile::is_protected(&id)
+                || crate::space::profile::load_raw(&id).is_err()
+            {
+                continue;
+            }
+            let udd = entry.path();
+            if crate::reset::lock_is_live(&udd) {
+                found.push((id, udd));
+            }
+        }
+        found
+    })
+    .await
+    .unwrap_or_default();
+
+    let mut count = 0usize;
+    for (id, udd) in candidates {
+        if Tracker::shared().is_running(&id) {
+            continue;
+        }
+        if adopt_profile(&id, udd).await.is_some() {
+            count += 1;
+        }
+    }
+    if count > 0 {
+        crate::notify_store_changed("profiles");
+    }
+    count
 }
 
 #[derive(Debug, Clone, serde::Serialize)]

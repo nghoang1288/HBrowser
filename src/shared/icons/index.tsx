@@ -250,27 +250,65 @@ export const SpinnerIcon = make(Loading03Icon, "spinner");
 
 export function ShardLogo() {
   return (
-    <svg width="20" height="18" viewBox="0 0 20 18" fill="none" xmlns="http://www.w3.org/2000/svg">
-      <path d="M7.1026 1.22343C6.98443 0.677185 6.2319 0.606146 6.01306 1.12057L0.0492018 15.1396C-0.195534 15.7149 0.52929 16.2093 0.978164 15.7733L7.72968 9.21451C8.29604 8.66432 8.5387 7.86224 8.37197 7.09148L7.1026 1.22343Z" fill="currentColor" />
-      <path d="M11.0907 8.41685C10.2971 8.17551 9.69576 7.52597 9.5178 6.71782L8.19207 0.697569C8.07126 0.148991 8.73239 -0.226919 9.14425 0.15617L19.579 9.86215C20.024 10.2761 19.6021 11.0053 19.0201 10.8283L11.0907 8.41685Z" fill="currentColor" />
-      <path d="M2.19142 17.6237C1.61701 17.7849 1.20788 17.0735 1.63752 16.6605L8.48546 10.0776C9.07995 9.50612 9.93635 9.29698 10.7283 9.52988L18.7299 11.8828C19.2823 12.0453 19.2774 12.8273 18.723 12.9829L2.19142 17.6237Z" fill="currentColor" />
+    <svg width="20" height="20" viewBox="0 0 512 512" fill="none" xmlns="http://www.w3.org/2000/svg">
+      <defs>
+        <radialGradient id="hbLogoBg" cx="50%" cy="20%" r="76%">
+          <stop offset="0%" stopColor="#1E232E" />
+          <stop offset="50%" stopColor="#0E1016" />
+          <stop offset="100%" stopColor="#050609" />
+        </radialGradient>
+        <linearGradient id="hbLogoRim" x1="24" y1="24" x2="488" y2="488" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#FFFFFF" stopOpacity="0.34" />
+          <stop offset="65%" stopColor="#475569" stopOpacity="0.20" />
+          <stop offset="100%" stopColor="#FF6B2B" stopOpacity="0.65" />
+        </linearGradient>
+        <linearGradient id="hbLogoPillar" x1="256" y1="122" x2="256" y2="390" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#FFFFFF" />
+          <stop offset="60%" stopColor="#EDF2F7" />
+          <stop offset="100%" stopColor="#B8C5D6" />
+        </linearGradient>
+        <linearGradient id="hbLogoBridge" x1="154" y1="280" x2="358" y2="230" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#FF2E4C" />
+          <stop offset="52%" stopColor="#FF6B1A" />
+          <stop offset="100%" stopColor="#FFB020" />
+        </linearGradient>
+      </defs>
+      <rect x="10" y="10" width="492" height="492" rx="114" fill="url(#hbLogoBg)" />
+      <rect x="13" y="13" width="486" height="486" rx="111" stroke="url(#hbLogoRim)" strokeWidth="6" />
+      <rect x="132" y="122" width="64" height="268" rx="18" fill="url(#hbLogoPillar)" />
+      <rect x="316" y="122" width="64" height="268" rx="18" fill="url(#hbLogoPillar)" />
+      <g transform="rotate(-9 256 256)">
+        <rect x="156" y="226" width="200" height="60" rx="20" fill="url(#hbLogoBridge)" />
+      </g>
     </svg>
   );
 }
 
 export function ShardMini() {
   return (
-    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
-      <g clipPath="url(#clip0_1_20)">
-        <path d="M5.74972 1.8432C5.65406 1.40067 5.04487 1.34312 4.86772 1.75987L0.03983 13.117C-0.15829 13.5831 0.428473 13.9836 0.791847 13.6304L6.25736 8.31696C6.71585 7.87124 6.91228 7.22145 6.77731 6.59704L5.74972 1.8432Z" fill="currentColor" />
-        <path d="M8.97817 7.67076C8.33573 7.47524 7.84895 6.94903 7.70489 6.29433L6.63167 1.41719C6.53388 0.97277 7.06908 0.668236 7.40248 0.978586L15.8497 8.84163C16.2099 9.17696 15.8684 9.76774 15.3972 9.62434L8.97817 7.67076Z" fill="currentColor" />
-        <path d="M1.77401 15.1294C1.30901 15.2601 0.97781 14.6837 1.32561 14.3492L6.86918 9.01617C7.35043 8.5532 8.04371 8.38377 8.68485 8.57245L15.1623 10.4786C15.6095 10.6102 15.6055 11.2437 15.1567 11.3698L1.77401 15.1294Z" fill="currentColor" />
-      </g>
+    <svg width="16" height="16" viewBox="0 0 512 512" fill="none" xmlns="http://www.w3.org/2000/svg">
       <defs>
-        <clipPath id="clip0_1_20">
-          <rect width="16" height="16" fill="white" />
-        </clipPath>
+        <radialGradient id="hbMiniBg" cx="50%" cy="20%" r="76%">
+          <stop offset="0%" stopColor="#1E232E" />
+          <stop offset="55%" stopColor="#0E1016" />
+          <stop offset="100%" stopColor="#050609" />
+        </radialGradient>
+        <linearGradient id="hbMiniPillar" x1="256" y1="122" x2="256" y2="390" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#FFFFFF" />
+          <stop offset="100%" stopColor="#CBD5E1" />
+        </linearGradient>
+        <linearGradient id="hbMiniBridge" x1="154" y1="280" x2="358" y2="230" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#FF2E4C" />
+          <stop offset="52%" stopColor="#FF6B1A" />
+          <stop offset="100%" stopColor="#FFB020" />
+        </linearGradient>
       </defs>
+      <rect x="10" y="10" width="492" height="492" rx="114" fill="url(#hbMiniBg)" stroke="#334155" strokeWidth="8" />
+      <rect x="130" y="118" width="68" height="276" rx="18" fill="url(#hbMiniPillar)" />
+      <rect x="314" y="118" width="68" height="276" rx="18" fill="url(#hbMiniPillar)" />
+      <g transform="rotate(-9 256 256)">
+        <rect x="152" y="224" width="208" height="64" rx="20" fill="url(#hbMiniBridge)" />
+      </g>
     </svg>
   );
 }

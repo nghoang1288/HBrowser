@@ -5,14 +5,15 @@ import {
   FolderAddIconApp,
   FOLDER_ICON_GLYPHS,
   MoreIcon,
-  NavAutomationIcon,
   NavBookmarksIcon,
   NavBrowsersIcon,
   NavExtensionsIcon,
   NavFingerprintsIcon,
+  NavPatchLogIcon,
   NavSettingsIcon,
-  NavShopIcon,
+  UploadIcon,
   NavTrashIcon,
+  IdCardIcon,
   RouteIcon,
   SearchIcon,
   ShardLogo,
@@ -210,6 +211,7 @@ function PageItem({ id, label, icon, compact, badge, badgeLabel }: {
       onClick={(e) => {
         const focus = e.detail === 0;
         if (id === "automation" && section === "automation") { void leaveEditor().then((ok) => { if (ok) void setSection(id, { focus }); }); return; }
+        if (id === "channels") { void useNav.getState().openChannelProfile(null, { focus }); return; }
         void setSection(id, { focus });
       }}
     />
@@ -1011,7 +1013,7 @@ export function Sidebar() {
         {!compact && (
           <span data-brand className="flex items-center gap-2 text-ui font-bold text-text-strong-950">
             <span className="brand-mark"><ShardLogo /></span>
-            <span>ShardBrowser</span>
+            <span>HBrowser</span>
           </span>
         )}
         {/* Not a Tab stop: the sidebar is one (A11Y-14), and this has its
@@ -1051,12 +1053,13 @@ export function Sidebar() {
             badge={<Kbd aria-hidden="true">{capOf(command("app.palette"))}</Kbd>}
           />
           <AllProfilesItem compact={compact} />
+          <PageItem id="channels" label="Hồ sơ Kênh" icon={<IdCardIcon className="size-3.5" />} compact={compact} />
+          <PageItem id="publisher" label="Hvideo Publisher" icon={<UploadIcon className="size-3.5" />} compact={compact} />
+          <PageItem id="warmup" label="Nuôi Profile" icon={<NavPatchLogIcon className="size-3.5" />} compact={compact} />
           <PageItem id="proxies" label={t("sidebar.navProxies")} icon={<RouteIcon className="size-3.5" />} compact={compact} />
           <PageItem id="fingerprints" label={t("sidebar.navFingerprints")} icon={<NavFingerprintsIcon className="size-3.5" />} compact={compact} />
           <ExtensionsItem compact={compact} />
           <PageItem id="bookmarks" label={t("sidebar.navBookmarks")} icon={<NavBookmarksIcon className="size-3.5" />} compact={compact} />
-          <PageItem id="automation" label={t("sidebar.navProjects")} icon={<NavAutomationIcon className="size-3.5" />} compact={compact} />
-          <PageItem id="proxyshard" label={t("sidebar.navAccountShop")} icon={<NavShopIcon className="size-3.5" />} compact={compact} />
         </div>
         {/* The lists that grow with the user's data scroll on their own. */}
         <ScrollArea>

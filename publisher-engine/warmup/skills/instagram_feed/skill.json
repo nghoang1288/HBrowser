@@ -1,0 +1,9 @@
+{
+  "id": "instagram_feed",
+  "name": "Instagram Feed & Reels Warm-up",
+  "version": "1.0.0",
+  "platform": "instagram",
+  "description": "Lướt Home Feed, Reels và Hashtag Explore trên Instagram; đọc caption/alt ảnh, xem Reels và thả tim chọn lọc.",
+  "capabilities": ["feed_browse", "reels_browse", "search_seed", "video_watch", "like"],
+  "author": "HBrowser"
+}

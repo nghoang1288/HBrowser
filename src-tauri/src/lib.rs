@@ -1,4 +1,4 @@
-// ShardBrowser Launcher — Tauri backend.
+// HBrowser — Tauri backend.
 
 mod profile_icon;
 mod platform_version;
@@ -25,6 +25,8 @@ mod team;
 mod space;
 mod ext_updates;
 mod launcher_update;
+mod publisher;
+mod warmup;
 // A live end-to-end check against a real team server and engine, run by hand (macOS, Linux).
 #[cfg(all(test, unix))]
 mod live_e2e;
@@ -932,7 +934,7 @@ async fn automation_fleet_window(app: tauri::AppHandle) {
         return;
     }
     let built = WebviewWindowBuilder::new(&app, "fleet", WebviewUrl::App("index.html#/?fleet=1".into()))
-        .title("ShardBrowser Fleet")
+        .title("HBrowser Fleet")
         .inner_size(460.0, 420.0)
         .min_inner_size(360.0, 240.0)
         .always_on_top(true)
@@ -1324,6 +1326,26 @@ fn clipboard_read(app: tauri::AppHandle) -> Result<String, String> {
 #[tauri::command]
 fn profile_set_pin(id: String, pinned: bool, epoch: Option<u64>) -> Result<(), String> {
     space::profile::set_pin(&ticket(epoch)?, &id, pinned).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn profile_set_account_info(
+    id: String,
+    account_info: Option<space::profile::ProfileAccountInfo>,
+    record_snapshot: Option<bool>,
+    epoch: Option<u64>,
+) -> Result<space::profile::ProfileMeta, String> {
+    let t = ticket(epoch)?;
+    let meta = space::profile::set_account_info(
+        &t,
+        &id,
+        account_info,
+        record_snapshot.unwrap_or(false),
+        false,
+    )
+    .map_err(|e| e.to_string())?;
+    notify_store_changed("profiles");
+    Ok(meta)
 }
 
 #[tauri::command]
@@ -1769,13 +1791,14 @@ fn launch_cancel(profile_id: String) {
 
 #[tauri::command]
 async fn launch(profile_id: String, password: Option<String>) -> Result<u32, String> {
-    // UI launches: no CDP, headed. The bus goes along even with no group so the
-    // page helper has somewhere to report.
+    // Portable Edition: enable CDP on UI launches when `ui_enable_cdp` is true
+    // so Hvideo Publisher can attach directly without closing the browser window.
     if migrate::in_progress() {
         return Err("profiles are being moved — try again when that finishes".into());
     }
     let b = bus().await?;
-    launch::launch_profile_unlocked(&profile_id, false, false, b.port, &b.token, password.as_deref())
+    let enable_cdp = settings::load().map(|s| s.ui_enable_cdp).unwrap_or(true);
+    launch::launch_profile_unlocked(&profile_id, enable_cdp, false, b.port, &b.token, password.as_deref())
         .await
         .map(|o| o.pid)
         .map_err(|e| e.to_string())
@@ -1815,7 +1838,7 @@ fn open_sync_panel(app: &tauri::AppHandle, group: &str) {
     }
     let url = format!("index.html#/?syncPanel={group}");
     let built = WebviewWindowBuilder::new(app, "sync-panel", WebviewUrl::App(url.into()))
-        .title("ShardBrowser Sync")
+        .title("HBrowser Sync")
         .inner_size(360.0, 168.0)
         .resizable(true)
         .min_inner_size(280.0, 120.0)
@@ -1974,14 +1997,11 @@ async fn sync_set_excluded(
     Ok(())
 }
 
-/// Every profile whose current page has something the helper could fill.
+/// Disabled so background scraping and normal browsing never pop up the
+/// floating Fillable form overlay.
 #[tauri::command]
 async fn helper_profiles() -> Result<Vec<String>, String> {
-    let s = settings::load().map_err(|e| e.to_string())?;
-    if !s.helper_enabled {
-        return Ok(Vec::new());
-    }
-    Ok(bus().await?.helper_profiles(&s.helper_triggers))
+    Ok(Vec::new())
 }
 
 /// What the helper found in one profile.
@@ -2027,6 +2047,7 @@ async fn profile_focus_window(profile_id: String) -> Result<(), String> {
 }
 
 /// Opens (or re-focuses) the helper panel for one profile.
+#[allow(dead_code)]
 fn open_helper_panel(app: &tauri::AppHandle, profile: &str) {
     use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
     if let Some(w) = app.get_webview_window("helper-panel") {
@@ -2056,8 +2077,11 @@ fn open_helper_panel(app: &tauri::AppHandle, profile: &str) {
 /// stops answering. An async command runs off that thread and the builder hands
 /// the work to the loop properly.
 #[tauri::command]
-async fn helper_show(app: tauri::AppHandle, profile: String) -> Result<(), String> {
-    open_helper_panel(&app, &profile);
+async fn helper_show(app: tauri::AppHandle, _profile: String) -> Result<(), String> {
+    use tauri::Manager;
+    if let Some(w) = app.get_webview_window("helper-panel") {
+        let _ = w.close();
+    }
     Ok(())
 }
 
@@ -2734,6 +2758,7 @@ fn show_main_window(app: &tauri::AppHandle) {
         let _ = w.show();
         let _ = w.unminimize();
         let _ = w.set_focus();
+        process::cache_launcher_desktop();
     }
 }
 
@@ -2743,6 +2768,15 @@ pub fn reap_if_asked() -> Option<i32> {
 }
 
 pub fn run() {
+    #[cfg(windows)]
+    if std::env::var_os("WEBVIEW2_USER_DATA_FOLDER").is_none() {
+        if let Ok(root) = crate::store::portable_root() {
+            let wv2 = root.join("webview2");
+            let _ = std::fs::create_dir_all(&wv2);
+            std::env::set_var("WEBVIEW2_USER_DATA_FOLDER", wv2);
+        }
+    }
+
     with_app_menu(tauri::Builder::default())
         // Must be the first plugin: a second launch focuses the running window.
         .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
@@ -2758,22 +2792,31 @@ pub fn run() {
             }
         })
         .on_window_event(|window, event| {
-            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                // Mid-reset the window stays: closing it could end the app
-                // with the data half moved.
-                if reset::active() {
-                    api.prevent_close();
-                    notify_warning(reset::WAIT);
-                    return;
-                }
-                let to_tray = settings::load().map(|s| s.minimize_to_tray).unwrap_or(true);
-                if window.label() == "main" && to_tray {
-                    api.prevent_close();
-                    let _ = window.hide();
-                } else if window.label() == "main" {
-                    // Closing it ends the app: the same question as Quit.
-                    api.prevent_close();
-                    crate::quit(tauri::Manager::app_handle(window));
+            if window.label() == "main" {
+                match event {
+                    tauri::WindowEvent::CloseRequested { api, .. } => {
+                        // Mid-reset the window stays: closing it could end the app
+                        // with the data half moved.
+                        if reset::active() {
+                            api.prevent_close();
+                            notify_warning(reset::WAIT);
+                            return;
+                        }
+                        let to_tray = settings::load().map(|s| s.minimize_to_tray).unwrap_or(true);
+                        if to_tray {
+                            process::cache_launcher_desktop();
+                            api.prevent_close();
+                            let _ = window.hide();
+                        } else {
+                            // Closing it ends the app: the same question as Quit.
+                            api.prevent_close();
+                            crate::quit(tauri::Manager::app_handle(window));
+                        }
+                    }
+                    tauri::WindowEvent::Focused(true) | tauri::WindowEvent::Moved(_) => {
+                        process::cache_launcher_desktop();
+                    }
+                    _ => {}
                 }
             }
         })
@@ -2866,6 +2909,7 @@ pub fn run() {
             clipboard_write,
             clipboard_read,
             profile_set_pin,
+            profile_set_account_info,
             profile_set_folder,
             folder_rename,
             folder_delete,
@@ -2981,6 +3025,48 @@ pub fn run() {
             app_quit_confirmed,
             app_quit_cancelled,
             team_sessions,
+            publisher::publisher_get_config,
+            publisher::publisher_save_config,
+            publisher::publisher_scan_outbox,
+            publisher::publisher_save_manifest,
+            publisher::publisher_read_screenshot,
+            publisher::publisher_open_studio,
+            publisher::publisher_inspect_studio,
+            publisher::publisher_cancel_job,
+            publisher::publisher_run_job,
+            publisher::scout_get_state,
+            publisher::scout_save_settings,
+            publisher::scout_save_campaign,
+            publisher::scout_delete_campaign,
+            publisher::scout_clear_candidates,
+            publisher::scout_cancel_run,
+            publisher::scout_set_browser_visibility,
+            publisher::scout_check_hvideo,
+            publisher::scout_run_campaign,
+            publisher::scout_suggest_strategy,
+            publisher::scout_push_candidates,
+            publisher::scout_sync_pipeline,
+            publisher::hvideo_list_jobs,
+            publisher::hvideo_control_job,
+            publisher::hvideo_shutdown_server,
+            warmup::warmup_get_state,
+            warmup::warmup_get_concurrency,
+            warmup::warmup_save_settings,
+            warmup::warmup_save_plan,
+            warmup::warmup_delete_plan,
+            warmup::warmup_open_skills_dir,
+            warmup::warmup_list_skills,
+            warmup::warmup_test_llm,
+            warmup::warmup_stop_local_llm,
+            warmup::warmup_autofill_niche,
+            warmup::warmup_run_plan,
+            warmup::warmup_cancel_run,
+            warmup::warmup_apply_suggested_keyword,
+            warmup::warmup_update_idea_status,
+            warmup::warmup_delete_idea,
+            warmup::warmup_push_idea_hvideo,
+            warmup::channel_sync_profile,
+            warmup::channel_sync_all,
         ])
         .setup(|app| {
             let _ = APP_HANDLE.set(app.handle().clone());
@@ -2999,7 +3085,7 @@ pub fn run() {
                     #[cfg(target_os = "macos")]
                     let builder = builder.icon_as_template(true);
                     builder
-                        .tooltip("ShardBrowser Launcher")
+                        .tooltip("HBrowser")
                         .menu(&menu)
                         // macOS opens the menu on any click (the tray library keeps it attached),
                         // as menu bar extras do there; elsewhere a left click shows the window.
@@ -3029,8 +3115,10 @@ pub fn run() {
                 use tauri::Manager;
                 if let Some(w) = app.get_webview_window("main") {
                     let _ = w.set_decorations(false);
+                    let _ = w.set_title("HBrowser");
                 }
             }
+            process::cache_launcher_desktop();
 
             // An engine update the launcher died in the middle of: the previous
             // engine is put back before the window asks for it (#122).
@@ -3065,6 +3153,13 @@ pub fn run() {
             space::live::set_tell(std::sync::Arc::new(|event: &str, payload| notify_event(event, payload)));
             // Team copies a launcher that died left behind: closed, sent back, wiped.
             space::open::sweep();
+            // Re-attach to local profile browsers still running from an earlier launcher session.
+            tauri::async_runtime::spawn(async {
+                let n = process::adopt_running_local().await;
+                if n > 0 {
+                    eprintln!("[launcher] adopted {n} already-running profile browser(s)");
+                }
+            });
             // The teams joined: their permissions and live channels.
             space::live::follow_joined();
             // The person's own space, synced in the background.
@@ -3088,10 +3183,20 @@ pub fn run() {
                 Ok(_) => {}
                 Err(e) => eprintln!("[launcher] temporary purge failed: {e}"),
             }
-            // Browser caches deleted profiles left in the OS cache folder.
-            tauri::async_runtime::spawn_blocking(|| match store::sweep_orphan_caches() {
-                0 => {}
-                n => eprintln!("[launcher] removed {n} cache folder(s) of deleted profiles"),
+            // Browser caches deleted profiles left in the OS cache folder, plus oversized
+            // TikTok upload IndexedDB blobs / bloated caches on closed profiles.
+            tauri::async_runtime::spawn_blocking(|| {
+                match store::sweep_orphan_caches() {
+                    0 => {}
+                    n => eprintln!("[launcher] removed {n} cache folder(s) of deleted profiles"),
+                }
+                let (pruned, freed) = store::prune_all_closed_profiles();
+                if freed > 0 {
+                    eprintln!(
+                        "[launcher] auto-prune at start: freed {:.1} MB across {pruned} profile(s)",
+                        freed as f64 / (1024.0 * 1024.0)
+                    );
+                }
             });
 
             // API task on the shared tokio runtime.
@@ -3127,30 +3232,64 @@ pub fn run() {
                 if reset::active() && code != Some(tauri::RESTART_EXIT_CODE) {
                     api.prevent_exit();
                     notify_warning(reset::WAIT);
-                } else if (space::open::any_open() || space::profile::any_unsealed()) && code != Some(tauri::RESTART_EXIT_CODE) {
-                    api.prevent_exit();
-                    exit_app(app, code.unwrap_or(0));
+                } else if !EXIT_DONE.load(std::sync::atomic::Ordering::SeqCst)
+                    && code != Some(tauri::RESTART_EXIT_CODE)
+                {
+                    let close_all = settings::load()
+                        .map(|s| s.close_profiles_on_quit)
+                        .unwrap_or(false);
+                    let has_work = space::open::any_open()
+                        || space::profile::any_unsealed()
+                        || (close_all && !process::Tracker::shared().running().is_empty());
+                    if has_work {
+                        api.prevent_exit();
+                        exit_app(app, code.unwrap_or(0), close_all);
+                    }
                 }
             }
         });
 }
 
-/// Exit, once the team profiles open here are closed, sent back and wiped.
-fn exit_app(app: &tauri::AppHandle, code: i32) {
+static EXIT_DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn close_profiles_on_quit_setting() -> bool {
+    settings::load()
+        .map(|s| s.close_profiles_on_quit)
+        .unwrap_or(false)
+}
+
+/// Exit, once open team/synced/protected profiles (and optionally running local
+/// profiles) are closed cleanly.
+fn exit_app(app: &tauri::AppHandle, code: i32, close_all_profiles: bool) {
     use std::sync::atomic::Ordering::SeqCst;
     static CLOSING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    if !space::open::any_open() && !space::profile::any_unsealed() {
+    let has_team_or_sealed = space::open::any_open() || space::profile::any_unsealed();
+    let has_running = close_all_profiles && !process::Tracker::shared().running().is_empty();
+    if !has_team_or_sealed && !has_running {
+        EXIT_DONE.store(true, SeqCst);
         app.exit(code);
         return;
     }
     if CLOSING.swap(true, SeqCst) {
         return;
     }
-    notify_warning("Saving the team, synced and protected profiles open here before quitting…");
+    if has_team_or_sealed {
+        notify_warning("Saving the team, synced and protected profiles open here before quitting…");
+    } else {
+        notify_warning("Closing running browser profiles before quitting…");
+    }
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
-        space::open::close_all(space::open::QUIT_WAIT).await;
-        space::profile::close_unsealed(space::open::QUIT_WAIT).await;
+        if has_team_or_sealed {
+            space::open::close_all(space::open::QUIT_WAIT).await;
+            space::profile::close_unsealed(space::open::QUIT_WAIT).await;
+        }
+        if close_all_profiles {
+            process::Tracker::shared()
+                .kill_all(std::time::Duration::from_secs(10))
+                .await;
+        }
+        EXIT_DONE.store(true, SeqCst);
         CLOSING.store(false, SeqCst);
         app.exit(code);
     });
@@ -3174,7 +3313,7 @@ fn quit(app: &tauri::AppHandle) {
         return;
     }
     let Some(main) = app.get_webview_window("main") else {
-        exit_app(app, 0);
+        exit_app(app, 0, close_profiles_on_quit_setting());
         return;
     };
     if QUIT_ASKING.load(SeqCst) {
@@ -3183,14 +3322,14 @@ fn quit(app: &tauri::AppHandle) {
     let round = QUIT_ROUND.fetch_add(1, SeqCst) + 1;
     show_main_window(app);
     if main.emit("app://quit-requested", ()).is_err() {
-        exit_app(app, 0);
+        exit_app(app, 0, close_profiles_on_quit_setting());
         return;
     }
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(std::time::Duration::from_secs(3)).await;
         if QUIT_ROUND.load(SeqCst) == round && !QUIT_ASKING.load(SeqCst) {
-            exit_app(&app, 0);
+            exit_app(&app, 0, close_profiles_on_quit_setting());
         }
     });
 }
@@ -3207,13 +3346,14 @@ fn app_quit_asking() {
 }
 
 #[tauri::command]
-fn app_quit_confirmed(app: tauri::AppHandle) {
+fn app_quit_confirmed(app: tauri::AppHandle, close_profiles: Option<bool>) {
     QUIT_ASKING.store(false, std::sync::atomic::Ordering::SeqCst);
     if reset::active() {
         notify_warning(reset::WAIT);
         return;
     }
-    exit_app(&app, 0);
+    let close_all = close_profiles.unwrap_or_else(close_profiles_on_quit_setting);
+    exit_app(&app, 0, close_all);
 }
 
 /// The team profiles open on this device, for the quit dialog to name.

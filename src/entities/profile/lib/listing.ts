@@ -1,6 +1,7 @@
 import type { ProxyEntry } from "../../proxy";
 import { stampMs } from "../../../shared/lib/utils";
 import type { ProfileMeta } from "../model/types";
+import { accountSearchChunks } from "./accountSummary";
 
 /** The Connection filter: "bound" = has a proxy, "direct" = none,
  *  "shared" = on a proxy another profile the list keeps uses too (what the
@@ -242,7 +243,15 @@ export function searchTextOf(
   proxy?: { name: string; host: string; port: number } | null,
   ip?: string,
 ): string {
-  return [p.name, p.notes ?? "", ...tagNames, proxy?.name ?? "", proxy ? `${proxy.host}:${proxy.port}` : "", ip ?? ""].join("\n").toLowerCase();
+  return [
+    p.name,
+    p.notes ?? "",
+    ...accountSearchChunks(p.account_info),
+    ...tagNames,
+    proxy?.name ?? "",
+    proxy ? `${proxy.host}:${proxy.port}` : "",
+    ip ?? "",
+  ].join("\n").toLowerCase();
 }
 
 /// Whether a profile passes the folder tab, the search and the filter bar

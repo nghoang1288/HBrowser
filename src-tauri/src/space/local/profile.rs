@@ -49,6 +49,101 @@ fn write_atomic(path: &Path, body: &[u8]) -> Result<()> {
     ))
 }
 
+/// Per-channel numbers captured inside a `ProfileStatsSnapshot`.
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+pub struct ChannelSnapshotItem {
+    #[serde(default)]
+    pub platform: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub handle: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub followers: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub views: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub comments: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub posts: Option<u64>,
+}
+
+/// One point-in-time metrics snapshot across all tracked channels of a profile.
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+pub struct ProfileStatsSnapshot {
+    pub recorded_at: String,
+    #[serde(default)]
+    pub total_followers: u64,
+    #[serde(default)]
+    pub total_views: u64,
+    #[serde(default)]
+    pub total_comments: u64,
+    #[serde(default)]
+    pub total_posts: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub by_channel: Vec<ChannelSnapshotItem>,
+}
+
+/// One social channel attached to a browser profile.
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+pub struct ProfileChannelStat {
+    #[serde(default)]
+    pub platform: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub handle: String,
+    #[serde(default)]
+    pub url: String,
+    #[serde(default)]
+    pub external_id: String,
+    #[serde(default)]
+    pub status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub followers: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub views: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub comments: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub posts: Option<u64>,
+    #[serde(default)]
+    pub note: String,
+}
+
+/// Structured operator dossier stored in `_meta.account_info`: mail, FB, social channels & metrics history.
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+pub struct ProfileAccountInfo {
+    #[serde(default)]
+    pub email: String,
+    #[serde(default)]
+    pub email_note: String,
+    #[serde(default)]
+    pub facebook_account: String,
+    #[serde(default)]
+    pub facebook_url: String,
+    #[serde(default)]
+    pub channels: Vec<ProfileChannelStat>,
+    #[serde(default)]
+    pub long_note: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stats_updated_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub history: Vec<ProfileStatsSnapshot>,
+}
+
+impl ProfileAccountInfo {
+    pub fn is_empty(&self) -> bool {
+        self.email.trim().is_empty()
+            && self.email_note.trim().is_empty()
+            && self.facebook_account.trim().is_empty()
+            && self.facebook_url.trim().is_empty()
+            && self.long_note.trim().is_empty()
+            && self.channels.is_empty()
+            && self.history.is_empty()
+    }
+}
+
 /// Launcher-side view of a profile (wraps raw FingerprintConfig JSON).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProfileMeta {
@@ -96,6 +191,9 @@ pub struct ProfileMeta {
     /// Locked by a password (#127): only its name, folder and tags are readable.
     #[serde(default)]
     pub protected: bool,
+    /// Structured operator account & channel metrics dossier.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_info: Option<ProfileAccountInfo>,
 }
 
 /// Where a profile row comes from.
@@ -180,6 +278,9 @@ pub struct StoredMeta {
     /// Present on a password-protected profile (#127): what unlocks its sealed part.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lock: Option<super::seal::Lock>,
+    /// Operator account & channel metrics dossier.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_info: Option<ProfileAccountInfo>,
 }
 
 /// Does the profile name a window of its own? A block with no usable size is
@@ -311,6 +412,7 @@ pub(in crate::space) fn list_all() -> Result<Vec<ProfileMeta>> {
             tags: None,
             sync: None,
             protected: stored.meta.lock.is_some(),
+            account_info: stored.meta.account_info,
         });
     }
     // Pinned first, then newest-first by created_at; name fallback for same-second ties.
@@ -508,6 +610,11 @@ fn save_raw_locked(stored: &mut StoredProfile) -> Result<()> {
             if stored.meta.total_runtime_ms == 0 {
                 stored.meta.total_runtime_ms = existing.meta.total_runtime_ms;
             }
+            // Regular profile saves (ProfileFormDialog / fingerprint edits) omit
+            // `account_info` — carry the existing dossier through so edits never wipe it.
+            if stored.meta.account_info.is_none() {
+                stored.meta.account_info = existing.meta.account_info;
+            }
             // Only a change to the profile's own content moves the counter.
             // Launching a profile writes last_launched_at, and closing it
             // writes the runtime total — neither is something an open editor
@@ -589,6 +696,7 @@ pub(in crate::space) fn make_copy(src: &mut StoredProfile) -> String {
     src.meta.pinned = false;
     src.meta.total_runtime_ms = 0;
     src.meta.rev = 0;
+    src.meta.account_info = None;
     let name = format!("{old_name} (copy)");
     src.config.insert("name".into(), serde_json::Value::String(name.clone()));
     // Re-randomize CPU/RAM/platform_version so the copy doesn't collide on those axes.
@@ -646,6 +754,167 @@ pub(in crate::space) fn clone_profile(id: &str) -> Result<ProfileMeta> {
         tags: None,
         sync: None,
         protected: false,
+        account_info: None,
+    })
+}
+
+fn stamp_utc_day(stamp: &str) -> Option<u64> {
+    stamp.strip_prefix('@')?.parse::<u64>().ok().map(|s| s / 86_400)
+}
+
+fn metrics_signature(
+    channels: &[ProfileChannelStat],
+) -> (bool, u64, u64, u64, u64, Vec<ChannelSnapshotItem>) {
+    let has_metrics = channels
+        .iter()
+        .any(|c| c.followers.is_some() || c.views.is_some() || c.comments.is_some() || c.posts.is_some());
+    let total_followers: u64 = channels.iter().filter_map(|c| c.followers).sum();
+    let total_views: u64 = channels.iter().filter_map(|c| c.views).sum();
+    let total_comments: u64 = channels.iter().filter_map(|c| c.comments).sum();
+    let total_posts: u64 = channels.iter().filter_map(|c| c.posts).sum();
+    let by_channel: Vec<ChannelSnapshotItem> = channels
+        .iter()
+        .filter(|c| c.followers.is_some() || c.views.is_some() || c.comments.is_some() || c.posts.is_some())
+        .map(|c| ChannelSnapshotItem {
+            platform: c.platform.clone(),
+            name: c.name.clone(),
+            handle: c.handle.clone(),
+            followers: c.followers,
+            views: c.views,
+            comments: c.comments,
+            posts: c.posts,
+        })
+        .collect();
+    (has_metrics, total_followers, total_views, total_comments, total_posts, by_channel)
+}
+
+/// Merge an incoming dossier update against the stored one and maintain up to 90 history snapshots.
+pub(in crate::space) fn apply_account_info_update(
+    existing: Option<&ProfileAccountInfo>,
+    incoming: Option<ProfileAccountInfo>,
+    force_snapshot: bool,
+    preserve_history_if_empty: bool,
+) -> Option<ProfileAccountInfo> {
+    let mut info = incoming?;
+    if preserve_history_if_empty && info.history.is_empty() {
+        if let Some(prev) = existing {
+            info.history = prev.history.clone();
+            if info.stats_updated_at.is_none() {
+                info.stats_updated_at = prev.stats_updated_at.clone();
+            }
+        }
+    }
+
+    let (has_metrics, total_followers, total_views, total_comments, total_posts, by_channel) =
+        metrics_signature(&info.channels);
+
+    if has_metrics {
+        let existing_sig = existing.map(|e| metrics_signature(&e.channels));
+        let metrics_changed = existing_sig.as_ref().is_none_or(|prev| {
+            prev.0 != has_metrics
+                || prev.1 != total_followers
+                || prev.2 != total_views
+                || prev.3 != total_comments
+                || prev.4 != total_posts
+                || prev.5 != by_channel
+        });
+        let needs_initial_snapshot =
+            info.history.is_empty() && existing.is_none_or(|e| e.history.is_empty());
+
+        if force_snapshot || metrics_changed || needs_initial_snapshot {
+            let now = chrono_now_iso();
+            info.stats_updated_at = Some(now.clone());
+            let snap = ProfileStatsSnapshot {
+                recorded_at: now.clone(),
+                total_followers,
+                total_views,
+                total_comments,
+                total_posts,
+                by_channel,
+            };
+            let same_day = !force_snapshot
+                && info
+                    .history
+                    .last()
+                    .and_then(|l| stamp_utc_day(&l.recorded_at))
+                    .zip(stamp_utc_day(&now))
+                    .is_some_and(|(a, b)| a == b);
+            if same_day {
+                if let Some(last) = info.history.last_mut() {
+                    *last = snap;
+                }
+            } else {
+                info.history.push(snap);
+                const MAX_HISTORY: usize = 90;
+                if info.history.len() > MAX_HISTORY {
+                    let drop_n = info.history.len() - MAX_HISTORY;
+                    info.history.drain(0..drop_n);
+                }
+            }
+        }
+    }
+
+    if info.is_empty() {
+        None
+    } else {
+        Some(info)
+    }
+}
+
+/// Persist `_meta.account_info` atomically without bumping `rev`.
+pub(in crate::space) fn set_account_info(
+    id: &str,
+    info: Option<ProfileAccountInfo>,
+    force_snapshot: bool,
+    preserve_history_if_empty: bool,
+) -> Result<ProfileMeta> {
+    let _guard = file_lock();
+    let mut p = load_raw(id)?;
+    if p.meta.lock.is_some() {
+        anyhow::bail!(super::protect::PASSWORD_REQUIRED);
+    }
+    p.meta.account_info = apply_account_info_update(
+        p.meta.account_info.as_ref(),
+        info,
+        force_snapshot,
+        preserve_history_if_empty,
+    );
+    let path = path_for(&p.meta.id)?;
+    let body = serde_json::to_string_pretty(&p)?;
+    write_atomic(&path, body.as_bytes())?;
+    let name = p
+        .config
+        .get("name")
+        .and_then(|v| v.as_str())
+        .unwrap_or("(unnamed)")
+        .to_string();
+    let notes = p
+        .config
+        .get("notes")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    Ok(ProfileMeta {
+        id: p.meta.id,
+        name,
+        notes,
+        proxy_id: p.meta.proxy_id,
+        last_launched_at: p.meta.last_launched_at,
+        created_at: p.meta.created_at,
+        pinned: p.meta.pinned,
+        folder: p.meta.folder,
+        total_runtime_ms: p.meta.total_runtime_ms,
+        color: p.meta.color,
+        extensions: p.meta.extensions,
+        mobile: claims_mobile(&p.config),
+        android_media: p.meta.android_media,
+        origin: Origin::Personal,
+        rights: None,
+        open_on: None,
+        tags: None,
+        sync: None,
+        protected: false,
+        account_info: p.meta.account_info,
     })
 }
 
@@ -913,5 +1182,112 @@ mod tests {
         // navigator.platform is the field that lies: Chrome for Android says
         // "Linux armv8l" there, and a desktop Linux profile says "Linux x86_64".
         assert!(!m(r#"{"navigator":{"platform":"Linux armv8l"}}"#));
+    }
+
+    fn sample_account_info(followers: u64) -> ProfileAccountInfo {
+        ProfileAccountInfo {
+            email: "creator@example.com".into(),
+            email_note: "Main creator mail".into(),
+            facebook_account: "Nguyen Van A".into(),
+            facebook_url: "https://facebook.com/example".into(),
+            channels: vec![ProfileChannelStat {
+                platform: "tiktok".into(),
+                name: "Kenh Test".into(),
+                handle: "@kenhtest".into(),
+                url: "https://tiktok.com/@kenhtest".into(),
+                external_id: "12345".into(),
+                status: "active".into(),
+                followers: Some(followers),
+                views: Some(followers * 10),
+                comments: Some(34),
+                posts: Some(12),
+                note: String::new(),
+            }],
+            long_note: "Lich dang hang ngay".into(),
+            stats_updated_at: None,
+            history: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn account_info_round_trips_and_preserves_through_save_raw() {
+        let _root = crate::store::test_root("acct_rt");
+        let mut stored = StoredProfile::default();
+        stored.meta.id = "acct-1".into();
+        stored.config.insert("name".into(), serde_json::json!("Profile 1"));
+        save_raw(&mut stored).unwrap();
+
+        let meta = set_account_info("acct-1", Some(sample_account_info(1200)), false, false).unwrap();
+        let saved_info = meta.account_info.expect("account_info saved");
+        assert_eq!(saved_info.email, "creator@example.com");
+        assert_eq!(saved_info.history.len(), 1);
+        assert_eq!(saved_info.history[0].total_followers, 1200);
+        assert_eq!(saved_info.history[0].total_comments, 34);
+
+        let listed = list_all().unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].account_info.as_ref().unwrap().email, "creator@example.com");
+
+        // Regular ProfileForm save omits account_info; existing dossier must stay intact.
+        let mut form_save = load_raw("acct-1").unwrap();
+        form_save.meta.account_info = None;
+        form_save.config.insert("notes".into(), serde_json::json!("Short note"));
+        save_raw(&mut form_save).unwrap();
+
+        let reloaded = load_raw("acct-1").unwrap();
+        assert_eq!(reloaded.meta.account_info.as_ref().unwrap().email, "creator@example.com");
+    }
+
+    #[test]
+    fn clone_profile_clears_account_info() {
+        let _root = crate::store::test_root("acct_clone");
+        let mut stored = StoredProfile::default();
+        stored.meta.id = "acct-src".into();
+        stored.config.insert("name".into(), serde_json::json!("Source"));
+        save_raw(&mut stored).unwrap();
+        set_account_info("acct-src", Some(sample_account_info(500)), false, false).unwrap();
+
+        let cloned = clone_profile("acct-src").unwrap();
+        assert!(cloned.account_info.is_none());
+        let cloned_raw = load_raw(&cloned.id).unwrap();
+        assert!(cloned_raw.meta.account_info.is_none());
+    }
+
+    #[test]
+    fn snapshot_history_updates_same_day_and_pushes_on_force() {
+        let _root = crate::store::test_root("acct_snap");
+        let mut stored = StoredProfile::default();
+        stored.meta.id = "acct-snap".into();
+        stored.config.insert("name".into(), serde_json::json!("Snap"));
+        save_raw(&mut stored).unwrap();
+
+        // First save adds 1 snapshot.
+        let m1 = set_account_info("acct-snap", Some(sample_account_info(100)), false, false).unwrap();
+        let mut info = m1.account_info.unwrap();
+        assert_eq!(info.history.len(), 1);
+
+        // Same-day metric edit without force updates the day's snapshot in place.
+        info.channels[0].followers = Some(250);
+        let m2 = set_account_info("acct-snap", Some(info), false, false).unwrap();
+        let mut info2 = m2.account_info.unwrap();
+        assert_eq!(info2.history.len(), 1);
+        assert_eq!(info2.history[0].total_followers, 250);
+
+        // Explicit force_snapshot appends another snapshot even on the same day.
+        info2.channels[0].followers = Some(300);
+        let m3 = set_account_info("acct-snap", Some(info2), true, false).unwrap();
+        let info3 = m3.account_info.unwrap();
+        assert_eq!(info3.history.len(), 2);
+        assert_eq!(info3.history[0].total_followers, 250);
+        assert_eq!(info3.history[1].total_followers, 300);
+
+        // Backdate last snapshot to yesterday -> normal edit pushes a new day snapshot.
+        let mut raw = load_raw("acct-snap").unwrap();
+        raw.meta.account_info.as_mut().unwrap().history[1].recorded_at = "@1000".into();
+        write_raw(&raw).unwrap();
+        let mut info4 = raw.meta.account_info.unwrap();
+        info4.channels[0].followers = Some(400);
+        let m4 = set_account_info("acct-snap", Some(info4), false, false).unwrap();
+        assert_eq!(m4.account_info.unwrap().history.len(), 3);
     }
 }

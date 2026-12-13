@@ -61,3 +61,11 @@ e2e/__screenshots__/
 # The decisions themselves live in docs/adr and stay.
 docs/ui-redesign/
 docs/handoff/
+
+# Portable runtime data, credentials, browser binaries, and local working artifacts.
+portable-data/
+HBrowser.exe
+WebView2Loader.dll
+build/
+icon-options/
+th_inspect.png

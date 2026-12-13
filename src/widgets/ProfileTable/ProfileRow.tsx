@@ -15,7 +15,7 @@ import { useReducedMotion } from "../../shared/hooks/useReducedMotion";
 import {
   formatExactRun, formatRelativeRun,
   isProtected, may, profileFocusWindow,
-  profileStatus, useFolderLook, useProfile, useProfileUi, useSaving, PROFILE_EDITABLE, type ProfileColumnId, type ProfileMeta,
+  profileStatus, summarizeAccountInfo, useFolderLook, useProfile, useProfileUi, useSaving, PROFILE_EDITABLE, type ProfileColumnId, type ProfileMeta,
 } from "../../entities/profile";
 import type { ProxyEntry } from "../../entities/proxy";
 import { FolderCellMenu, InlineText, ProfileRowActions, ProxyCellPopover } from "../../features/manage-profiles";
@@ -563,9 +563,20 @@ export const ProfileRow = memo(function ProfileRow({ profile, proxy, top, column
                   <span data-notes-locked className="min-w-0 truncate text-text-soft-400">{t("profileRow.locked")}</span>
                 </Tooltip>
               ) : (
-                <Tooltip content={p.notes || undefined} whenTruncated warm={false} delay={700}>
-                  <span className="min-w-0 truncate">{p.notes || <span className="text-text-soft-400">—</span>}</span>
-                </Tooltip>
+                (() => {
+                  const accountSummary = summarizeAccountInfo(p.account_info);
+                  const display = p.notes || accountSummary;
+                  const tip = p.notes && accountSummary
+                    ? `${p.notes}\n${accountSummary}`
+                    : (display || undefined);
+                  return (
+                    <Tooltip content={tip} whenTruncated={!p.notes || !accountSummary} warm={false} delay={700}>
+                      <span className={cn("min-w-0 truncate", !p.notes && accountSummary && "text-text-sub-600")}>
+                        {display || <span className="text-text-soft-400">—</span>}
+                      </span>
+                    </Tooltip>
+                  );
+                })()
               )}
               {own("notes")}
             </span>

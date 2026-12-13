@@ -5,6 +5,61 @@ export type WebRtcMode = "auto" | "tcp_only" | "block";
 export type GeoMode = "auto" | "manual";
 export type UiLanguage = "system" | "profile";
 
+export type ProfileChannelPlatform =
+  | "facebook"
+  | "tiktok"
+  | "youtube"
+  | "instagram"
+  | "threads"
+  | "x"
+  | "other";
+
+export type ProfileChannelStatus = "active" | "monetized" | "warming" | "restricted" | "";
+
+export type ChannelSnapshotItem = {
+  platform: string;
+  name: string;
+  handle: string;
+  followers?: number | null;
+  views?: number | null;
+  comments?: number | null;
+  posts?: number | null;
+};
+
+export type ProfileStatsSnapshot = {
+  recorded_at: string;
+  total_followers: number;
+  total_views: number;
+  total_comments?: number;
+  total_posts: number;
+  by_channel?: ChannelSnapshotItem[];
+};
+
+export type ProfileChannelStat = {
+  platform: string;
+  name: string;
+  handle: string;
+  url: string;
+  external_id: string;
+  status: string;
+  followers: number | null;
+  views: number | null;
+  comments?: number | null;
+  posts: number | null;
+  note: string;
+};
+
+export type ProfileAccountInfo = {
+  email: string;
+  email_note: string;
+  facebook_account: string;
+  facebook_url: string;
+  channels: ProfileChannelStat[];
+  long_note: string;
+  stats_updated_at?: string | null;
+  history: ProfileStatsSnapshot[];
+};
+
 export type ProfileMeta = {
   id: string;
   name: string;
@@ -44,6 +99,8 @@ export type ProfileMeta = {
   /** Sealed by its own password (#127): notes and proxy are null, `mobile` false and
    *  `extensions` empty until it is unlocked. Absent from builds before it. */
   protected?: boolean;
+  /** Structured operator account & channel metrics dossier (`_meta.account_info`). */
+  account_info?: ProfileAccountInfo | null;
 };
 
 /** What this member may do with one team profile (perm.rs `Rights`). */

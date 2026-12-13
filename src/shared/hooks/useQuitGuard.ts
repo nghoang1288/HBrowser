@@ -12,27 +12,37 @@ import { commitFocusedField } from "../lib/commitField";
 // app_quit_asking goes first: a window that never says it is asking is taken
 // for gone, and the app exits after a few seconds (lib.rs `quit`).
 
-async function answerQuit(more?: () => Promise<boolean>) {
+export type QuitDecision = boolean | { quit: true; closeProfiles: boolean };
+
+async function answerQuit(more?: () => Promise<QuitDecision>) {
   try { await invoke("app_quit_asking"); } catch { /* an older backend */ }
   // A field that still has the keyboard hands its text to its form first, as a Save does.
   commitFocusedField();
-  let leave = false;
+  let decision: QuitDecision = false;
   try {
-    leave = await confirmLeave();
-    // Then what else Quit would close (the open team and synced profiles).
-    if (leave && more) leave = await more();
+    const leave = await confirmLeave();
+    // Then what else Quit would close (open team, synced, or local running profiles).
+    if (leave) {
+      decision = more ? await more() : true;
+    }
   } catch {
-    leave = false;
+    decision = false;
   }
   try {
-    await invoke(leave ? "app_quit_confirmed" : "app_quit_cancelled");
+    if (decision === false) {
+      await invoke("app_quit_cancelled");
+    } else if (decision === true) {
+      await invoke("app_quit_confirmed");
+    } else {
+      await invoke("app_quit_confirmed", { closeProfiles: decision.closeProfiles });
+    }
   } catch {
     // An older backend: nobody is waiting for the answer.
   }
 }
 
 /** Mount once, in the shell. `more`: a further question after the unsaved changes; false stays. */
-export function useQuitGuard(more?: () => Promise<boolean>) {
+export function useQuitGuard(more?: () => Promise<QuitDecision>) {
   const latest = useRef(more);
   latest.current = more;
   useEffect(() => {

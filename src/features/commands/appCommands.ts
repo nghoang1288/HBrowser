@@ -2,7 +2,7 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import { t } from "../../shared/i18n";
 import { siteUrl } from "../../shared/lib/utils";
 import {
-  ComputerIcon, FolderAddIconApp, GlobeIcon, HelpCircleIcon, KeyboardIcon, MoonIcon, NavAutomationIcon, NavBookmarksIcon, NavBrowsersIcon,
+  ComputerIcon, FolderAddIconApp, GlobeIcon, HelpCircleIcon, IdCardIcon, KeyboardIcon, MoonIcon, NavAutomationIcon, NavBookmarksIcon, NavBrowsersIcon,
   NavExtensionsIcon, NavFingerprintsIcon, NavPatchLogIcon, NavSettingsIcon, NavShopIcon, NavTrashIcon,
   RouteIcon, SpaceTeamIcon, StopIcon, SunIcon, AddIcon, SyncedIcon,
 } from "../../shared/icons";
@@ -200,6 +200,13 @@ export const APP_COMMANDS: readonly Command[] = [
     label: () => t("sidebar.allProfiles"), keys: ["Mod+0"], keyWhere: "app", inFields: true,
     surfaces: ["palette", "sheet"],
     run: () => { void leaveList(() => { useProfileUi.getState().setFolder("all"); void useNav.getState().setSection("profiles", { focus: true }); }); },
+  },
+  {
+    ...APP, id: "nav.channels", group: "navigate", icon: IdCardIcon,
+    label: () => "Hồ sơ Kênh",
+    keywords: () => ["channels", "dossier", "accounts", "metrics", "kênh", "hồ sơ"],
+    surfaces: ["palette"],
+    run: () => { void useNav.getState().openChannelProfile(null, { focus: true }); },
   },
   { ...APP, id: "nav.proxies", group: "navigate", icon: RouteIcon, label: () => t("sidebar.navProxies"), keys: ["G P"], keyWhere: "app", singleKey: true, surfaces: ["palette", "sheet"], run: go("proxies") },
   { ...APP, id: "nav.fingerprints", group: "navigate", icon: NavFingerprintsIcon, label: () => t("sidebar.navFingerprints"), keys: ["G F"], keyWhere: "app", singleKey: true, surfaces: ["palette", "sheet"], run: go("fingerprints") },

@@ -1,7 +1,7 @@
-//! Self-bootstrapping runtime: download the ShardBrowser engine + Widevine from R2.
+//! Self-bootstrapping runtime: download the HBrowser engine + Widevine from R2.
 //! Emits `runtime:progress` and `runtime:done` events to the Tauri frontend.
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -31,6 +31,7 @@ const MANIFEST_URL: &str =
 /// Kept short on purpose: giving up early only costs this launch its update
 /// check, while waiting costs the operator a launcher that looks stuck.
 const MANIFEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(4);
+#[allow(dead_code)]
 const LAUNCHER_RELEASE_REPO: &str = "ProxyShard/ShardBrowser";
 /// Chromium version baked into the current bundle (used for Mac Framework path).
 pub const CHROMIUM_VERSION: &str = "158.0.8127.36";
@@ -52,37 +53,34 @@ pub fn host_spec() -> Option<PlatformSpec> {
     return Some(PlatformSpec {
         browser: ArchiveSpec {
             key: "ShardX-Mac-arm64.zip".into(),
-            label: "ShardBrowser engine (macOS arm64)".into(),
+            label: "HBrowser engine (macOS arm64)".into(),
         },
     });
     #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
     return Some(PlatformSpec {
         browser: ArchiveSpec {
             key: "ShardX-Windows.zip".into(),
-            label: "ShardBrowser engine (Windows x64)".into(),
+            label: "HBrowser engine (Windows x64)".into(),
         },
     });
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     return Some(PlatformSpec {
         browser: ArchiveSpec {
             key: "ShardX-Linux.zip".into(),
-            label: "ShardBrowser engine (Linux x64)".into(),
+            label: "HBrowser engine (Linux x64)".into(),
         },
     });
     #[allow(unreachable_code)]
     None
 }
 
-/// Runtime dir under the platform data dir; kept outside the launcher bundle.
+/// Runtime dir under the portable root; kept outside the launcher binary.
 pub fn runtime_dir() -> Result<PathBuf> {
     // A test gets an empty one under its own root, never the installed engine.
     #[cfg(test)]
     return Ok(crate::store::test_config_or_panic("runtime dir").join("runtime"));
     #[allow(unreachable_code)]
-    Ok(dirs::data_dir()
-        .context("platform data dir not available")?
-        .join("shardx-launcher")
-        .join("runtime"))
+    Ok(crate::store::config_root()?.join("runtime"))
 }
 
 /// Path to the chrome binary inside the extracted runtime.
@@ -213,7 +211,7 @@ pub fn swapping() -> bool {
     SWAPPING.load(Ordering::SeqCst)
 }
 
-pub const UPDATING: &str = "The ShardBrowser engine is being updated. Try again in a moment.";
+pub const UPDATING: &str = "The HBrowser engine is being updated. Try again in a moment.";
 
 /// Profiles started by this launcher run the bundled engine (no Browser path set).
 fn bundled_engine_in_use() -> bool {
@@ -1665,6 +1663,33 @@ pub async fn runtime_status() -> Result<RuntimeStatus, String> {
     }
     let installed = binary_path().map(|p| p.exists()).unwrap_or(false);
     let mut m = load_manifest();
+    let has_fp = crate::store::fingerprints_dir()
+        .map(|d| {
+            fs::read_dir(&d)
+                .map(|it| {
+                    it.flatten().any(|e| {
+                        e.path().extension().and_then(|s| s.to_str()) == Some("json")
+                    })
+                })
+                .unwrap_or(false)
+        })
+        .unwrap_or(false);
+    if installed && has_fp {
+        return Ok(RuntimeStatus {
+            installed: true,
+            binary_path: binary_path().ok(),
+            installed_browser_etag: m.browser_etag,
+            remote_browser_etag: None,
+            update_available: false,
+            spec,
+            fingerprints_installed: true,
+            needs_newer_launcher: false,
+            min_launcher_version: None,
+            launcher_version: launcher_version().to_string(),
+            install_error: None,
+            update_staged: false,
+        });
+    }
     let manifest = fetch_manifest().await;
     let remote = spec
         .as_ref()
@@ -1726,7 +1751,7 @@ pub async fn runtime_status() -> Result<RuntimeStatus, String> {
 
 #[tauri::command]
 pub async fn runtime_install(window: Window, force: bool) -> Result<RuntimeStatus, String> {
-    let spec = host_spec().ok_or("Host platform has no published ShardBrowser engine archive")?;
+    let spec = host_spec().ok_or("Host platform has no published HBrowser engine archive")?;
     let base = runtime_dir().map_err(|e| e.to_string())?;
     fs::create_dir_all(&base).map_err(|e| e.to_string())?;
     let layout = swap::Layout::host(base, &spec.browser.key);
@@ -1736,7 +1761,7 @@ pub async fn runtime_install(window: Window, force: bool) -> Result<RuntimeStatu
     // Refused rather than installed: this build could not configure it.
     if engine_needs_newer_launcher(&manifest) {
         return Err(format!(
-            "This engine build needs ShardBrowser Launcher {} or newer — you are on {}. Update the launcher first.",
+            "This engine build needs HBrowser {} or newer — you are on {}. Update the launcher first.",
             manifest.min_launcher_version.as_deref().unwrap_or("?"),
             launcher_version(),
         ));
@@ -2154,11 +2179,13 @@ pub struct LauncherVersionInfo {
     pub release_url: Option<String>,
 }
 
+#[allow(dead_code)]
 fn norm_ver(v: &str) -> &str {
     v.strip_prefix('v').unwrap_or(v)
 }
 
 /// Best-effort SemVer compare, lex fallback per component.
+#[allow(dead_code)]
 fn is_newer(latest: &str, current: &str) -> bool {
     let a: Vec<_> = norm_ver(latest).split('.').collect();
     let b: Vec<_> = norm_ver(current).split('.').collect();
@@ -2180,45 +2207,10 @@ fn is_newer(latest: &str, current: &str) -> bool {
 #[tauri::command]
 pub async fn launcher_update_check(app: tauri::AppHandle) -> Result<LauncherVersionInfo, String> {
     let current = app.package_info().version.to_string();
-
-    let url = format!("https://api.github.com/repos/{LAUNCHER_RELEASE_REPO}/releases/latest");
-    let client = match reqwest::Client::builder()
-        .user_agent(format!("shardx-launcher/{current}"))
-        .build()
-    {
-        Ok(c) => c,
-        Err(e) => return Ok(LauncherVersionInfo {
-            current, latest: None, update_available: false, release_url: None,
-        }).map_err(|_: String| e.to_string()),
-    };
-
-    let resp = client
-        .get(&url)
-        .timeout(std::time::Duration::from_secs(6))
-        .send()
-        .await;
-    let Ok(resp) = resp else {
-        return Ok(LauncherVersionInfo {
-            current, latest: None, update_available: false, release_url: None,
-        });
-    };
-    if !resp.status().is_success() {
-        // 404/403 etc → report unknown rather than scare the user.
-        return Ok(LauncherVersionInfo {
-            current, latest: None, update_available: false, release_url: None,
-        });
-    }
-    let body: serde_json::Value = match resp.json().await {
-        Ok(v) => v,
-        Err(_) => return Ok(LauncherVersionInfo {
-            current, latest: None, update_available: false, release_url: None,
-        }),
-    };
-    let latest = body.get("tag_name").and_then(|v| v.as_str()).map(String::from);
-    let release_url = body.get("html_url").and_then(|v| v.as_str()).map(String::from);
-    let update_available = match &latest {
-        Some(l) => is_newer(l, &current),
-        None => false,
-    };
-    Ok(LauncherVersionInfo { current, latest, update_available, release_url })
+    Ok(LauncherVersionInfo {
+        current,
+        latest: None,
+        update_available: false,
+        release_url: None,
+    })
 }

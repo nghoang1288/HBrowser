@@ -3,7 +3,7 @@
   "app": {
     "windows": [
       {
-        "title": "ShardBrowser Launcher",
+        "title": "HBrowser",
         "width": 1280,
         "height": 800,
         "minWidth": 1024,

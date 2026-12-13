@@ -1,0 +1,9 @@
+{
+  "id": "facebook_feed",
+  "name": "Facebook Feed & Reels Warm-up",
+  "version": "1.0.0",
+  "platform": "facebook",
+  "description": "Lướt News Feed / Reels / Search trên Facebook, lọc bài Sponsored/Được tài trợ, xem video và Like đúng chủ đề.",
+  "capabilities": ["feed_browse", "reels_browse", "search_seed", "video_watch", "like"],
+  "author": "HBrowser"
+}

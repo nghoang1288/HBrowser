@@ -39,13 +39,13 @@ pub fn resolve_binary() -> Result<PathBuf> {
     if pb.exists() {
         return Ok(pb);
     }
-    anyhow::bail!("ShardBrowser browser engine not installed yet — open Settings to download, or configure Browser path manually")
+    anyhow::bail!("HBrowser browser engine not installed yet — open Settings to download, or configure Browser path manually")
 }
 
 /// Why a launch is refused while the data lock (migrate.rs) is held.
-pub const LOCKED: &str = "ShardBrowser is moving or resetting its data. Try again when that finishes.";
+pub const LOCKED: &str = "HBrowser is moving or resetting its data. Try again when that finishes.";
 /// Why a launch that was under way stops short of starting the browser.
-pub const CANCELLED: &str = "launch cancelled: ShardBrowser is moving or resetting its data.";
+pub const CANCELLED: &str = "launch cancelled: HBrowser is moving or resetting its data.";
 
 /// Launches between their first step and their browser being tracked.
 static LAUNCHING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -428,6 +428,7 @@ fn opens_a_shut_door(arg: &str) -> bool {
 struct LaunchOpts<'a> {
     enable_cdp: bool,
     headless: bool,
+    start_minimized: bool,
     sync_group: Option<&'a str>,
     bus_port: u16,
     bus_token: &'a str,
@@ -446,7 +447,7 @@ pub async fn launch_for_run(
     bus_port: u16,
     bus_token: &str,
 ) -> Result<LaunchOutcome> {
-    let opts = LaunchOpts { enable_cdp: true, headless: false, sync_group: None, bus_port, bus_token, space: Some(space), password: None };
+    let opts = LaunchOpts { enable_cdp: true, headless: false, start_minimized: false, sync_group: None, bus_port, bus_token, space: Some(space), password: None };
     launch_using(resolve_binary, profile_id, &opts).await
 }
 
@@ -465,7 +466,27 @@ pub async fn launch_profile_unlocked(
     bus_token: &str,
     password: Option<&str>,
 ) -> Result<LaunchOutcome> {
-    let opts = LaunchOpts { enable_cdp, headless, sync_group: None, bus_port, bus_token, space: None, password };
+    let opts = LaunchOpts { enable_cdp, headless, start_minimized: false, sync_group: None, bus_port, bus_token, space: None, password };
+    launch_using(resolve_binary, profile_id, &opts).await
+}
+
+/// Launch a profile with CDP enabled and its window immediately minimized for background scraping.
+pub async fn launch_profile_minimized(
+    profile_id: &str,
+    enable_cdp: bool,
+    bus_port: u16,
+    bus_token: &str,
+) -> Result<LaunchOutcome> {
+    let opts = LaunchOpts {
+        enable_cdp,
+        headless: false,
+        start_minimized: true,
+        sync_group: None,
+        bus_port,
+        bus_token,
+        space: None,
+        password: None,
+    };
     launch_using(resolve_binary, profile_id, &opts).await
 }
 
@@ -479,7 +500,7 @@ pub async fn launch_profile_synced(
     bus_port: u16,
     bus_token: &str,
 ) -> Result<LaunchOutcome> {
-    let opts = LaunchOpts { enable_cdp, headless, sync_group, bus_port, bus_token, space: None, password: None };
+    let opts = LaunchOpts { enable_cdp, headless, start_minimized: false, sync_group, bus_port, bus_token, space: None, password: None };
     launch_using(resolve_binary, profile_id, &opts).await
 }
 
@@ -531,6 +552,28 @@ async fn launch_using(
         }
         None => {
             let start = perm::start(profile_id)?;
+            if !profile::is_protected(profile_id) {
+                if let Ok(udd) = profile::user_data_dir(profile_id) {
+                    if crate::reset::lock_is_live(&udd) {
+                        if let Some((pid, cdp)) = crate::process::adopt_profile(profile_id, udd).await {
+                            if pid > 0 {
+                                if opts.start_minimized {
+                                    crate::process::minimize_windows(pid);
+                                } else {
+                                    crate::process::focus_windows(pid);
+                                }
+                            }
+                            let cdp = opts.enable_cdp.then_some(cdp).flatten();
+                            let cdp_error = if opts.enable_cdp && cdp.is_none() {
+                                Some("profile is already running without a debugging port; close and restart it to enable CDP".into())
+                            } else {
+                                None
+                            };
+                            return Ok(LaunchOutcome { pid, cdp, cdp_error });
+                        }
+                    }
+                }
+            }
             let cookies = if opts.enable_cdp { Some(perm::cookies(profile_id)?) } else { None };
             let bin = binary()?;
             // An extension swap is waited out; none starts until the browser is tracked.
@@ -580,7 +623,7 @@ async fn team_input(team: &str, start: &Granted<Start>, cdp: Option<&Granted<Coo
 /// A launch with an engine of the test's own.
 #[cfg(test)]
 pub(crate) async fn launch_with(engine: PathBuf, profile_id: &str, enable_cdp: bool) -> Result<LaunchOutcome> {
-    let opts = LaunchOpts { enable_cdp, headless: false, sync_group: None, bus_port: 0, bus_token: "", space: None, password: None };
+    let opts = LaunchOpts { enable_cdp, headless: false, start_minimized: false, sync_group: None, bus_port: 0, bus_token: "", space: None, password: None };
     launch_using(|| Ok(engine), profile_id, &opts).await
 }
 
@@ -712,6 +755,12 @@ async fn start_browser(bin: &Path, input: LaunchInput, opts: &LaunchOpts<'_>) ->
     let fp_file = input.udd.join("fingerprint.json");
     std::fs::write(&fp_file, &json).context("write fingerprint.json")?;
 
+    // Suppress upstream ShardX first-run welcome page (`chrome://shardx/`) on new profiles.
+    let welcome_seen = input.udd.join("ShardXWelcomeSeen");
+    if !welcome_seen.exists() {
+        let _ = std::fs::write(&welcome_seen, b"");
+    }
+
     // Widevine from Google before the first start, through this profile's proxy
     // (widevine.rs): Chrome ships with its CDM and this engine does not.
     ensure_widevine(input.proxy.as_ref()).await;
@@ -817,13 +866,66 @@ async fn start_browser(bin: &Path, input: LaunchInput, opts: &LaunchOpts<'_>) ->
     if let Some(s) = &remote {
         s.still_wanted()?;
     }
+    let target_desktop = tokio::task::spawn_blocking(crate::process::launcher_desktop)
+        .await
+        .ok()
+        .flatten();
     // A profile kept on a server ends with the launcher where the OS allows;
     // its reaper (started when it was opened) closes it everywhere.
     let (child, tie) = match &remote {
-        Some(_) => process::spawn_tied(cmd).await.context("start the ShardBrowser engine")?,
-        None => (cmd.spawn().context("start the ShardBrowser engine")?, process::Tie::default()),
+        Some(_) => process::spawn_tied(cmd).await.context("start the HBrowser engine")?,
+        None => (cmd.spawn().context("start the HBrowser engine")?, process::Tie::default()),
     };
     let pid = Tracker::shared().track(profile_id.clone(), child, udd.clone(), exit, ext_ids);
+    if pid > 0 && (target_desktop.is_some() || opts.start_minimized) {
+        let minimize = opts.start_minimized;
+        tauri::async_runtime::spawn(async move {
+            let mut placed_since: Option<usize> = None;
+            let mut total_moved: usize = 0;
+            let mut logged_err = false;
+            let mut desktop_done = target_desktop.is_none();
+
+            for i in 0..200usize {
+                if !desktop_done {
+                    if let Some(desk) = target_desktop {
+                        if let Ok(summary) = tokio::task::spawn_blocking(move || {
+                            crate::process::place_windows_on_desktop(pid, desk)
+                        })
+                        .await
+                        {
+                            total_moved += summary.moved;
+                            if summary.on_target > 0 && placed_since.is_none() {
+                                placed_since = Some(i);
+                            }
+                            if summary.found > 0 {
+                                if let Some(err) = summary.last_err {
+                                    if !logged_err && i >= 10 {
+                                        eprintln!("[launcher] vdesk: place pid={pid} failed: {err}");
+                                        logged_err = true;
+                                    }
+                                }
+                            }
+                            if placed_since.is_some_and(|start| i.saturating_sub(start) >= 30) {
+                                desktop_done = true;
+                            }
+                        }
+                    }
+                }
+                if minimize && i < 50 {
+                    crate::process::minimize_windows(pid);
+                }
+                if desktop_done && (!minimize || i >= 50) {
+                    break;
+                }
+                let wait_ms = if i < 40 { 25 } else { 50 };
+                tokio::time::sleep(std::time::Duration::from_millis(wait_ms)).await;
+            }
+
+            if total_moved > 0 {
+                eprintln!("[launcher] vdesk: placed {total_moved} window(s) of pid={pid} on launcher desktop");
+            }
+        });
+    }
 
     if let Some(s) = &remote {
         s.spawned(tie, pid);
@@ -855,6 +957,18 @@ async fn start_browser(bin: &Path, input: LaunchInput, opts: &LaunchOpts<'_>) ->
     } else {
         None
     };
+
+    if pid > 0 {
+        if let Some(desk) = target_desktop {
+            let _ = tokio::task::spawn_blocking(move || {
+                crate::process::place_windows_on_desktop(pid, desk)
+            })
+            .await;
+        }
+        if opts.start_minimized {
+            crate::process::minimize_windows(pid);
+        }
+    }
 
     Ok(LaunchOutcome { pid, cdp, cdp_error })
 }
@@ -1069,6 +1183,8 @@ fn command_line(
 
     if opts.headless {
         args.push("--headless=new".into());
+    } else if opts.start_minimized {
+        args.push("--start-minimized".into());
     }
 
     let extra = settings::parse_extra_args(&s.extra_args);
@@ -1869,7 +1985,7 @@ mod tests {
         assert!(!off.iter().any(|a| a.starts_with("--shardx-change-ip")));
     }
 
-    const UI: LaunchOpts = LaunchOpts { enable_cdp: false, headless: false, sync_group: None, bus_port: 4242, bus_token: "tok", space: None, password: None };
+    const UI: LaunchOpts = LaunchOpts { enable_cdp: false, headless: false, start_minimized: false, sync_group: None, bus_port: 4242, bus_token: "tok", space: None, password: None };
 
     /// What the engine was started with before the launch was split up, for
     /// an ordinary profile started from the list. It must not move.
@@ -1920,7 +2036,7 @@ mod tests {
                          "username": "u s", "password": "p@ss" })),
         );
         p.cdp = true;
-        let opts = LaunchOpts { enable_cdp: true, headless: true, sync_group: Some("grp"), bus_port: 4243, bus_token: "tok2", space: None, password: None };
+        let opts = LaunchOpts { enable_cdp: true, headless: true, start_minimized: false, sync_group: Some("grp"), bus_port: 4243, bus_token: "tok2", space: None, password: None };
         let s = crate::settings::Settings { extra_args: "--lang=de".into(), ..settings() };
         assert_eq!(
             argv(&p, &opts, &s),

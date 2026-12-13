@@ -1,5 +1,8 @@
 export const SECTIONS = [
   "profiles",
+  "channels",
+  "publisher",
+  "warmup",
   "proxies",
   "proxyshard",
   "fingerprints",

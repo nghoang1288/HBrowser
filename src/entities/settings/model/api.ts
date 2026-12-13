@@ -45,7 +45,7 @@ export const mcpDownload = (dir: string) => invoke<string>("mcp_download", { dir
 export const dataRootGet = () => invoke<DataRootInfo>("data_root_get");
 /** Moves the data; progress arrives as `data-migration` events. */
 export const dataRootMigrate = (path: string) => invoke<number>("data_root_migrate", { path });
-/** What Delete all data would move out of ShardBrowser, counted (reset.rs). Reads only. */
+/** What Delete all data would move out of HBrowser, counted (reset.rs). Reads only. */
 export type ResetPlan = {
   /** Handed back to `appReset`: the reset refuses when the disk no longer matches it. */
   id: string;

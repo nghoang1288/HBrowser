@@ -17,7 +17,7 @@ export type Settings = {
   helper_enabled?: boolean;
   /** Which field kinds it reacts to. Empty means all of them. */
   helper_triggers?: string[];
-  /** Profile's camera is ShardBrowser's rather than the machine's. */
+  /** Profile's camera is HBrowser's rather than the machine's. */
   camera_enabled?: boolean;
   /** The profile's name in the address bar and the window title. */
   show_profile_name?: boolean;
@@ -25,12 +25,16 @@ export type Settings = {
   profile_passwords?: boolean;
   /** Hide to the tray on close instead of quitting. */
   minimize_to_tray?: boolean;
+  /** Automatically close all running profile browsers when quitting HBrowser. */
+  close_profiles_on_quit?: boolean;
   /** Appended to every launch, one per line. Applied last, so a repeat wins. */
   extra_args?: string;
   /** Ask the Web Store about linked extensions every 5 h (on when absent). */
   ext_update_check?: boolean;
   /** #154: the saved proxy the launcher reaches the Web Store through; none, it does not. */
   store_proxy?: string | null;
+  /** Portable Edition: expose CDP endpoint on UI profile launches. */
+  ui_enable_cdp?: boolean;
 };
 
 /** Where profiles, user-data, extensions and the trash live. */

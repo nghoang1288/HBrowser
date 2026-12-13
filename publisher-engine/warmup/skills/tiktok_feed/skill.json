@@ -1,0 +1,9 @@
+{
+  "id": "tiktok_feed",
+  "name": "TikTok FYP & Search Warm-up",
+  "version": "1.0.0",
+  "platform": "tiktok",
+  "description": "Lướt For You & tìm kiếm video theo niche trên TikTok, xem video theo thời lượng thật và thả tim chọn lọc.",
+  "capabilities": ["feed_browse", "search_seed", "video_watch", "like"],
+  "author": "HBrowser"
+}

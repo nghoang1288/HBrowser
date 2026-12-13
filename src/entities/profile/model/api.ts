@@ -1,5 +1,5 @@
 import { invoke } from "../../../shared/api/invoke";
-import type { ProfileMeta } from "./types";
+import type { ProfileAccountInfo, ProfileMeta } from "./types";
 
 export const profileList = () => invoke<ProfileMeta[]>("profile_list");
 export const profileGet = (id: string) => invoke<any>("profile_get", { id });
@@ -9,6 +9,11 @@ export const profileSave = (payload: any, password?: string) =>
 export const profileDelete = (id: string) => invoke("profile_delete", { id });
 export const profileClone = (id: string) => invoke<ProfileMeta>("profile_clone", { id });
 export const profileSetPin = (id: string, pinned: boolean) => invoke("profile_set_pin", { id, pinned });
+export const profileSetAccountInfo = (
+  id: string,
+  accountInfo: ProfileAccountInfo | null,
+  recordSnapshot = false,
+) => invoke<ProfileMeta>("profile_set_account_info", { id, accountInfo, recordSnapshot });
 export const profileSetFolder = (id: string, folder: string) => invoke("profile_set_folder", { id, folder });
 export const profileBindProxy = (profileId: string, proxyId: string | null) => invoke("profile_bind_proxy", { profileId, proxyId });
 export const profileImport = (payloads: any[]) => invoke<number>("profile_import", { payloads });

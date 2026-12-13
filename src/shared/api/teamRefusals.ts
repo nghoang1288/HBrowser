@@ -19,7 +19,7 @@ export const TEAM_REFUSALS = {
   extensionTooBig: (mb: number, max = 64) => `this extension is ${mb} MB packed; a team keeps extensions up to ${max} MB`,
   /** A switch of space refused while a profile starts, or the data moves; a start while it switches (space/mod.rs). */
   switchWhileStarting: "a profile is starting: switch spaces once it has started",
-  switchWhileMoving: "ShardBrowser is moving or resetting its data: switch spaces when that finishes",
+  switchWhileMoving: "HBrowser is moving or resetting its data: switch spaces when that finishes",
   launchWhileSwitching: "the launcher is switching spaces: start the profile again in a moment",
   /** Still opening or being saved here, or a dead launcher's guard still closing it (open.rs BUSY). */
   busy: "this profile is still opening or being saved here: start it again in a moment",

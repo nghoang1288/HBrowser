@@ -1,0 +1,9 @@
+{
+  "id": "threads_feed",
+  "name": "Threads Feed & Search Warm-up",
+  "version": "1.0.0",
+  "platform": "threads",
+  "description": "Lướt Home Feed & tìm kiếm bài viết theo niche trên Threads, xem video/ảnh và Like đúng chủ đề.",
+  "capabilities": ["feed_browse", "search_seed", "video_watch", "like"],
+  "author": "HBrowser"
+}

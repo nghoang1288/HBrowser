@@ -11,10 +11,8 @@ import { LiveAnnouncer } from "../widgets/LiveAnnouncer/LiveAnnouncer";
 import { ConfirmHost } from "../widgets/ConfirmHost/ConfirmHost";
 import { PasswordHost } from "../widgets/PasswordHost/PasswordHost";
 import { UnsavedGuard } from "../widgets/UnsavedGuard/UnsavedGuard";
-import { StarModal } from "../widgets/StarModal/StarModal";
 import { HelperWatcher } from "../widgets/HelperWatcher";
 import { WhatsNewGate } from "../widgets/WhatsNewGate";
-import { PsTrialModal } from "../features/proxyshard";
 import { ProfilesPage } from "../pages/profiles";
 import { ShellWindowControls } from "../widgets/WindowControls/WindowControls";
 import { AssignProxiesHost, FolderDialog } from "../features/manage-profiles";
@@ -35,7 +33,7 @@ import { useInTeam, wireAccess } from "../entities/space";
 import { useSync } from "../entities/sync";
 import { useExtensionUpdates, watchExtensionUpdates } from "../entities/extension";
 import { watchConflictCopies } from "../features/profile-sync";
-import { confirmOpenSessions, watchSaving, watchTeamSessions } from "../features/team-sessions";
+import { confirmQuit, watchSaving, watchTeamSessions } from "../features/team-sessions";
 import { useTeamTrash, useTeamTrashShown, wireTeamTrash } from "../features/team-trash";
 import { trashList } from "../entities/trash";
 import { useStoreChanged } from "../shared/hooks/useStoreChanged";
@@ -63,8 +61,10 @@ import "./wireStores";
 // loading look in its place (`SectionLoading`), which the loading look
 // itself holds back for its first moments, so a quick load shows the header
 // only.
+const loadChannels = () => import("../pages/channels");
+const loadPublisher = () => import("../pages/publisher");
+const loadWarmup = () => import("../pages/warmup");
 const loadProxies = () => import("../pages/proxies");
-const loadProxyShard = () => import("../pages/proxyshard");
 const loadFingerprints = () => import("../pages/fingerprints");
 const loadExtensions = () => import("../pages/extensions");
 const loadBookmarks = () => import("../pages/bookmarks");
@@ -73,8 +73,10 @@ const loadSettings = () => import("../pages/settings");
 const loadWhatsNew = () => import("../widgets/WhatsNewDialog");
 const loadAutomation = () => import("../pages/automation");
 const loadTeam = () => import("../pages/team");
+const ChannelsPage = lazy(() => loadChannels().then((m) => ({ default: m.ChannelsPage })));
+const PublisherPage = lazy(() => loadPublisher().then((m) => ({ default: m.PublisherPage })));
+const WarmupPage = lazy(() => loadWarmup().then((m) => ({ default: m.WarmupPage })));
 const ProxiesPage = lazy(() => loadProxies().then((m) => ({ default: m.ProxiesPage })));
-const ProxyShardPage = lazy(() => loadProxyShard().then((m) => ({ default: m.ProxyShardPage })));
 const FingerprintsPage = lazy(() => loadFingerprints().then((m) => ({ default: m.FingerprintsPage })));
 const ExtensionsPage = lazy(() => loadExtensions().then((m) => ({ default: m.ExtensionsPage })));
 const BookmarksPage = lazy(() => loadBookmarks().then((m) => ({ default: m.BookmarksPage })));
@@ -84,8 +86,10 @@ const WhatsNewDialog = lazy(() => loadWhatsNew().then((m) => ({ default: m.Whats
 const AutomationPage = lazy(() => loadAutomation().then((m) => ({ default: m.AutomationPage })));
 const TeamPage = lazy(() => loadTeam().then((m) => ({ default: m.TeamPage })));
 const WARM: Partial<Record<string, () => Promise<unknown>>> = {
+  channels: loadChannels,
+  publisher: loadPublisher,
+  warmup: loadWarmup,
   proxies: loadProxies,
-  proxyshard: loadProxyShard,
   fingerprints: loadFingerprints,
   extensions: loadExtensions,
   bookmarks: loadBookmarks,
@@ -97,14 +101,16 @@ const WARM: Partial<Record<string, () => Promise<unknown>>> = {
   space: loadTeam,
 };
 /** The order the idle preload fetches them in: the pages most sessions open first. */
-const PRELOAD = [loadProxies, loadFingerprints, loadExtensions, loadBookmarks, loadProxyShard, loadTrash, loadSettings, loadAutomation];
+const PRELOAD = [loadChannels, loadPublisher, loadWarmup, loadProxies, loadFingerprints, loadExtensions, loadBookmarks, loadTrash, loadSettings, loadAutomation];
 
 /** What each lazy page shows while its code loads: its own header (so its
  *  title and heading are there from the first frame) over its own loading
  *  look, cards or rows, at its own width. */
 const LOADING: Partial<Record<Section, { title: (t: ReturnType<typeof useT>) => string; look: "rows" | "cards" | "form"; width?: "form" }>> = {
+  channels: { title: () => "Hồ sơ Kênh", look: "rows" },
+  publisher: { title: () => "Hvideo Publisher", look: "cards" },
+  warmup: { title: () => "Nuôi Profile", look: "cards" },
   proxies: { title: (t) => t("proxies.title"), look: "rows" },
-  proxyshard: { title: () => "ShardX", look: "rows" },
   fingerprints: { title: (t) => t("fingerprints.title"), look: "cards" },
   extensions: { title: (t) => t("extensions.title"), look: "cards" },
   bookmarks: { title: (t) => t("bookmarks.heading"), look: "rows" },
@@ -155,6 +161,34 @@ function WhatsNewHost() {
   const [wanted, setWanted] = useState(open);
   if (open && !wanted) setWanted(true);
   return wanted ? <Suspense fallback={null}><WhatsNewDialog /></Suspense> : null;
+}
+
+/** Keep PublisherPage mounted once visited so running AI Niche Scout campaigns and logs survive tab switches. */
+function PublisherHost({ active }: { active: boolean }) {
+  const [visited, setVisited] = useState(active);
+  if (active && !visited) setVisited(true);
+  if (!visited) return null;
+  return (
+    <div className={active ? "contents" : "hidden"} aria-hidden={!active || undefined}>
+      <LazyPage section="publisher">
+        <PublisherPage />
+      </LazyPage>
+    </div>
+  );
+}
+
+/** Keep WarmupPage mounted once visited so active warm-up workers, logs, and scheduler survive tab switches. */
+function WarmupHost({ active }: { active: boolean }) {
+  const [visited, setVisited] = useState(active);
+  if (active && !visited) setVisited(true);
+  if (!visited) return null;
+  return (
+    <div className={active ? "contents" : "hidden"} aria-hidden={!active || undefined}>
+      <LazyPage section="warmup">
+        <WarmupPage />
+      </LazyPage>
+    </div>
+  );
 }
 
 /** Every lazy page's code, fetched one at a time while the app sits idle,
@@ -310,8 +344,8 @@ function Shell() {
     if (team && section === "trash" && !teamTrash && trashRead) void useNav.getState().setSection("profiles");
   }, [team, section, teamTrash, trashRead]);
   useAppKeys();
-  // Quit (tray, Cmd+Q) asks about unsaved changes, then names the team and synced profiles it closes.
-  useQuitGuard(confirmOpenSessions);
+  // Quit (tray, Cmd+Q) asks about unsaved changes, then team/local running profiles.
+  useQuitGuard(confirmQuit);
   useLauncherUpdatePrompt();
   useThemeBridge();
   useWarmPages();
@@ -338,8 +372,10 @@ function Shell() {
         <TeamStatusBanner />
         <EngineUpdateBanner />
         {section === "profiles" && <ProfilesPage />}
+        {section === "channels" && <LazyPage section="channels"><ChannelsPage /></LazyPage>}
+        <PublisherHost active={section === "publisher"} />
+        <WarmupHost active={section === "warmup"} />
         {section === "proxies" && <LazyPage section="proxies"><ProxiesPage /></LazyPage>}
-        {section === "proxyshard" && <LazyPage section="proxyshard"><ProxyShardPage /></LazyPage>}
         {section === "fingerprints" && <LazyPage section="fingerprints"><FingerprintsPage /></LazyPage>}
         {section === "extensions" && <LazyPage section="extensions"><ExtensionsPage /></LazyPage>}
         {section === "bookmarks" && <LazyPage section="bookmarks"><BookmarksPage /></LazyPage>}
@@ -351,7 +387,6 @@ function Shell() {
       <ToastHost />
       <ConfirmHost />
       <UnsavedGuard />
-      <StarModal />
       <WhatsNewHost />
       <FolderDialog />
       <AssignProxiesHost />
@@ -364,7 +399,6 @@ function Shell() {
       <CommandPalette />
       <ShortcutSheet />
       <WelcomeDialog />
-      <PsTrialModal />
       <TourLayer />
       <TourEndCard />
       <ShellWindowControls />

@@ -321,7 +321,7 @@ pub fn room(ops: &Ops, dir: &Path, need: u64) -> Result<(), Failure> {
         Some(free) if free < need => Err(Failure::new(
             Stage::Space,
             format!(
-                "Not enough free disk space to update the ShardBrowser engine: it needs about {}, and {} is free on the disk with {}. Free up space and try again; the engine you have was not touched.",
+                "Not enough free disk space to update the HBrowser engine: it needs about {}, and {} is free on the disk with {}. Free up space and try again; the engine you have was not touched.",
                 mb(need),
                 mb(free),
                 dir.display()
@@ -546,9 +546,9 @@ fn busy(h: Holders, starting: usize) -> Failure {
             if h.processes == 1 { "it" } else { "them" },
         )
     };
-    // Browsers ShardBrowser does not list: left by an earlier session.
+    // Browsers HBrowser does not list: left by an earlier session.
     if starting == 0 && n > 0 && h.untracked > 0 {
-        message.push_str(" If ShardBrowser shows none running, one is left from an earlier session: end it in Task Manager (Activity Monitor on a Mac) or restart the computer.");
+        message.push_str(" If HBrowser shows none running, one is left from an earlier session: end it in Task Manager (Activity Monitor on a Mac) or restart the computer.");
     }
     Failure { stage: Stage::Busy, message, browsers: n as u32, starting: starting as u32 }
 }
@@ -571,7 +571,7 @@ pub fn swap(layout: &Layout, ops: &Ops, record: &Record) -> Result<(), Failure> 
             // The previous engine, still held: nothing moves until it is back.
             return Err(Failure::new(
                 Stage::Swap,
-                format!("The previous engine in {} could not be put back yet. Close every browser window that ShardBrowser opened and try again.", old.display()),
+                format!("The previous engine in {} could not be put back yet. Close every browser window that HBrowser opened and try again.", old.display()),
             ));
         }
         // Not an engine to go back to: a copy an earlier cleanup left.
@@ -601,7 +601,7 @@ pub fn swap(layout: &Layout, ops: &Ops, record: &Record) -> Result<(), Failure> 
             settle(layout);
             return Err(Failure::new(
                 Stage::Swap,
-                format!("The engine folder is in use and could not be replaced ({e}). Close every browser window that ShardBrowser opened, and any program that has that folder open, then try again. The update is kept."),
+                format!("The engine folder is in use and could not be replaced ({e}). Close every browser window that HBrowser opened, and any program that has that folder open, then try again. The update is kept."),
             ));
         }
     }
@@ -610,7 +610,7 @@ pub fn swap(layout: &Layout, ops: &Ops, record: &Record) -> Result<(), Failure> 
             // The journal stays: it is what puts the engine back.
             return Err(Failure::new(
                 Stage::Swap,
-                format!("Replacing the engine failed ({e}), and the previous engine could not be put back yet. It is kept in {} and is restored the next time ShardBrowser starts.", old.display()),
+                format!("Replacing the engine failed ({e}), and the previous engine could not be put back yet. It is kept in {} and is restored the next time HBrowser starts.", old.display()),
             ));
         }
         settle(layout);

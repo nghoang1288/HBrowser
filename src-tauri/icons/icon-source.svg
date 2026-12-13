@@ -1,5 +1,44 @@
 <svg width="512" height="512" viewBox="0 0 512 512" fill="none" xmlns="http://www.w3.org/2000/svg">
-<path d="M195.242 89.7604C192.66 77.8123 176.212 76.2584 171.428 87.5107L41.0754 394.154C35.7262 406.738 51.5688 417.552 61.3799 408.014L208.949 264.552C221.328 252.518 226.632 234.973 222.987 218.114L195.242 89.7604Z" fill="#535EFD"/>
-<path d="M282.411 247.105C265.065 241.826 251.922 227.618 248.032 209.941L219.055 78.2582C216.415 66.2589 230.865 58.0365 239.867 66.416L467.942 278.718C477.668 287.772 468.447 303.723 455.724 299.851L282.411 247.105Z" fill="#535EFD"/>
-<path d="M87.8983 448.489C75.3431 452.016 66.4009 436.455 75.7914 427.421L225.468 283.431C238.462 270.93 257.18 266.356 274.491 271.45L449.381 322.917C461.456 326.47 461.35 343.575 449.232 346.979L87.8983 448.489Z" fill="#535EFD"/>
+  <defs>
+    <radialGradient id="hbObsidianBg" cx="50%" cy="20%" r="76%">
+      <stop offset="0%" stop-color="#1E232E"/>
+      <stop offset="48%" stop-color="#0E1016"/>
+      <stop offset="100%" stop-color="#050609"/>
+    </radialGradient>
+    <radialGradient id="hbAmberGlow" cx="50%" cy="52%" r="44%">
+      <stop offset="0%" stop-color="#FF5E1A" stop-opacity="0.28"/>
+      <stop offset="46%" stop-color="#FF2E4C" stop-opacity="0.10"/>
+      <stop offset="100%" stop-color="#000000" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="hbRim" x1="24" y1="24" x2="488" y2="488" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.32"/>
+      <stop offset="35%" stop-color="#64748B" stop-opacity="0.16"/>
+      <stop offset="72%" stop-color="#334155" stop-opacity="0.16"/>
+      <stop offset="100%" stop-color="#FF6B2B" stop-opacity="0.58"/>
+    </linearGradient>
+    <linearGradient id="hbPlatinum" x1="256" y1="122" x2="256" y2="390" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="56%" stop-color="#EDF2F7"/>
+      <stop offset="100%" stop-color="#B8C5D6"/>
+    </linearGradient>
+    <linearGradient id="hbBridge" x1="154" y1="280" x2="358" y2="230" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FF2E4C"/>
+      <stop offset="52%" stop-color="#FF6B1A"/>
+      <stop offset="100%" stop-color="#FFB020"/>
+    </linearGradient>
+    <linearGradient id="hbBridgeGloss" x1="256" y1="226" x2="256" y2="260" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.46"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0"/>
+    </linearGradient>
+  </defs>
+  <rect x="10" y="10" width="492" height="492" rx="114" fill="url(#hbObsidianBg)"/>
+  <rect x="10" y="10" width="492" height="492" rx="114" fill="url(#hbAmberGlow)"/>
+  <rect x="11.5" y="11.5" width="489" height="489" rx="112.5" stroke="url(#hbRim)" stroke-width="3"/>
+  <rect x="132" y="122" width="64" height="268" rx="18" fill="url(#hbPlatinum)"/>
+  <rect x="316" y="122" width="64" height="268" rx="18" fill="url(#hbPlatinum)"/>
+  <g transform="rotate(-9 256 256)">
+    <rect x="156" y="226" width="200" height="60" rx="20" fill="url(#hbBridge)"/>
+    <rect x="160" y="229" width="192" height="26" rx="14" fill="url(#hbBridgeGloss)"/>
+    <rect x="157" y="227" width="198" height="58" rx="19" stroke="#FFE8CC" stroke-opacity="0.42" stroke-width="2"/>
+  </g>
 </svg>

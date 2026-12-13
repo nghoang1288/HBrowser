@@ -188,7 +188,7 @@ async fn auth(req: Request, next: Next) -> Result<Response, StatusCode> {
 async fn health() -> Json<Value> {
     Json(json!({
         "ok": true,
-        "name": "shardx-launcher",
+        "name": "hbrowser",
         "version": env!("CARGO_PKG_VERSION"),
     }))
 }
@@ -217,6 +217,7 @@ async fn list_profiles() -> ApiResult {
                 "color": m.color,
                 "extensions": m.extensions,
                 "protected": m.protected,
+                "account_info": m.account_info,
                 "tags": tagged.get(&m.id).cloned().unwrap_or_default(),
                 "running": r.is_some(),
                 "pid": r.map(|x| x.pid),
@@ -513,6 +514,12 @@ struct EditReq {
     password: Option<String>,
     /// The `_meta.rev` read: refused as stale (409) once the profile moved past it.
     rev: Option<u64>,
+    /// Operator account & channel metrics dossier (`null` clears it).
+    #[serde(default)]
+    account_info: Option<Value>,
+    /// Force appending a metrics history snapshot when updating `account_info`.
+    #[serde(default)]
+    record_snapshot: Option<bool>,
 }
 
 /// Reject unknown ids rather than writing a profile that launches without them.
@@ -595,6 +602,27 @@ async fn edit_profile(Extension(t): Extension<Ticket>, Path(id): Path<String>, J
         apply_refresh_rate(&mut stored.config, hz)
             .map_err(|e| err(StatusCode::BAD_REQUEST, e))?;
     }
+    let mut clear_account_info = false;
+    if let Some(info_val) = body.account_info {
+        if info_val.is_null() {
+            stored.meta.account_info = None;
+            clear_account_info = true;
+        } else {
+            let parsed: space::profile::ProfileAccountInfo = serde_json::from_value(info_val)
+                .map_err(|e| err(StatusCode::BAD_REQUEST, format!("invalid `account_info`: {e}")))?;
+            let preserve = parsed.history.is_empty();
+            let next = space::profile::apply_account_info_update(
+                stored.meta.account_info.as_ref(),
+                Some(parsed),
+                body.record_snapshot.unwrap_or(false),
+                preserve,
+            );
+            if next.is_none() {
+                clear_account_info = true;
+            }
+            stored.meta.account_info = next;
+        }
+    }
     // Checked before anything is saved: an unknown tag changes nothing.
     let tags = match body.tags.as_deref() {
         Some(wanted) => Some(resolve_tags(wanted)?),
@@ -609,6 +637,10 @@ async fn edit_profile(Extension(t): Extension<Ticket>, Path(id): Path<String>, J
         password: body.password.clone(),
     };
     space::profile::save(door, &t, stored, opts).await.map_err(fail(StatusCode::INTERNAL_SERVER_ERROR))?;
+    if clear_account_info && !space::profile::is_protected(&id) {
+        space::profile::set_account_info(&t, &id, None, false, false)
+            .map_err(fail(StatusCode::INTERNAL_SERVER_ERROR))?;
+    }
     if let Some(ids) = tags {
         assign_tags(&t, &id, ids).await?;
     }
@@ -1645,14 +1677,29 @@ pub async fn serve(secret: String, port: u16) {
     let app = router();
 
     let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
-    match tokio::net::TcpListener::bind(addr).await {
-        Ok(listener) => {
-            eprintln!("[launcher] automation API listening on http://{addr}");
-            if let Err(e) = axum::serve(listener, app).await {
-                eprintln!("[launcher] API server error: {e}");
+    let mut warned = false;
+    loop {
+        match tokio::net::TcpListener::bind(addr).await {
+            Ok(listener) => {
+                crate::process::disable_socket_inherit(&listener);
+                eprintln!("[launcher] automation API listening on http://{addr}");
+                if let Err(e) = axum::serve(listener, app).await {
+                    eprintln!("[launcher] API server error: {e}");
+                }
+                return;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
+                if !warned {
+                    eprintln!("[launcher] API bind {addr} busy ({e}); retrying every 2s until free");
+                    warned = true;
+                }
+                tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+            }
+            Err(e) => {
+                eprintln!("[launcher] API bind {addr} failed: {e}");
+                return;
             }
         }
-        Err(e) => eprintln!("[launcher] API bind {addr} failed: {e}"),
     }
 }
 

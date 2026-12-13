@@ -9,6 +9,7 @@ import { PeekBody, PeekHeader, PeekPanel, PeekSection, PropertySheet } from "../
 import { useLang, useT } from "../../shared/i18n";
 import { isProtected, may, profileStatus, proxyMissing, settingsRefusal, startRefusal, useProfile, useProfileUi, useSaving, type ProfileMeta } from "../../entities/profile";
 import { usePeekForm } from "./usePeekForm";
+import { AccountDossierSection } from "./rows/AccountDossierSection";
 import { FingerprintDetails, ProfileDetails } from "./rows/DetailRows";
 import { ActivityLine } from "./rows/ActivityLine";
 import { capOf, command, labelOf, menuItemsFor } from "../../features/commands";
@@ -65,6 +66,7 @@ export function ProfilePeek() {
       <ProfilePeekHeader profile={shown} onClose={close} />
       <PeekBody>
         <PropertySheet>
+          <AccountDossierSection profile={shown} />
           <PeekSection id="profile" title={t("peek.profile")} action={edit("basics")}>
             <ProfileDetails profile={shown} />
           </PeekSection>

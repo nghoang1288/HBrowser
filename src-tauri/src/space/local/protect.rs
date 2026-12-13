@@ -30,6 +30,8 @@ struct Secret {
     extensions: Vec<String>,
     screen_custom: bool,
     android_media: bool,
+    #[serde(default)]
+    account_info: Option<profile::ProfileAccountInfo>,
 }
 
 pub(in crate::space) fn is_protected(stored: &StoredProfile) -> bool {
@@ -46,6 +48,7 @@ pub(in crate::space) fn shows_secrets(stored: &StoredProfile) -> bool {
         || !m.extensions.is_empty()
         || m.screen_custom
         || m.android_media
+        || m.account_info.is_some()
 }
 
 pub(in crate::space) fn data_path(id: &str) -> Result<PathBuf> {
@@ -83,6 +86,7 @@ fn stub_of(full: &StoredProfile, key: &DataKey, lock: &seal::Lock) -> Result<Sto
         extensions: full.meta.extensions.clone(),
         screen_custom: full.meta.screen_custom,
         android_media: full.meta.android_media,
+        account_info: full.meta.account_info.clone(),
     };
     let blob = seal::seal_blob(&full.meta.id, key, "profile", &serde_json::to_vec(&secret)?)?;
     let meta = StoredMeta {
@@ -92,6 +96,7 @@ fn stub_of(full: &StoredProfile, key: &DataKey, lock: &seal::Lock) -> Result<Sto
         extensions: Vec::new(),
         screen_custom: false,
         android_media: false,
+        account_info: None,
         lock: Some(lock.clone()),
         ..full.meta.clone()
     };
@@ -118,6 +123,7 @@ fn full_of(stub: &StoredProfile, key: &DataKey) -> Result<StoredProfile> {
         extensions: secret.extensions,
         screen_custom: secret.screen_custom,
         android_media: secret.android_media,
+        account_info: secret.account_info,
         ..stub.meta.clone()
     };
     Ok(StoredProfile { meta, config })

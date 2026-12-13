@@ -37,7 +37,7 @@ pub const NOT_IN_TEAM: &str = "not offered in a team space";
 pub const TEAM_NOT_YET: &str = "not offered for a team's profiles yet";
 /// Why a switch is refused.
 pub const SWITCH_WHILE_STARTING: &str = "a profile is starting: switch spaces once it has started";
-pub const SWITCH_WHILE_MOVING: &str = "ShardBrowser is moving or resetting its data: switch spaces when that finishes";
+pub const SWITCH_WHILE_MOVING: &str = "HBrowser is moving or resetting its data: switch spaces when that finishes";
 /// Why a launch is refused while the space changes.
 pub const LAUNCH_WHILE_SWITCHING: &str = "the launcher is switching spaces: start the profile again in a moment";
 
@@ -286,7 +286,10 @@ pub mod profile {
     use std::path::PathBuf;
 
     pub use super::write::{Made, SaveOpts};
-    pub use local::{claimed_screen, claims_mobile, names_a_window, OpenOn, Origin, ProfileMeta, StoredProfile};
+    pub use local::{
+        claimed_screen, claims_mobile, names_a_window, OpenOn, Origin,
+        ProfileAccountInfo, ProfileMeta, StoredProfile,
+    };
 
     fn missing_here(id: &str) -> anyhow::Error {
         CmdError::Missing(format!("no profile {id} in your own space")).into()
@@ -495,6 +498,7 @@ pub mod profile {
             tags: None,
             sync: None,
             protected: stored.meta.lock.is_some(),
+            account_info: stored.meta.account_info.clone(),
         }
     }
 
@@ -595,6 +599,28 @@ pub mod profile {
     pub fn set_pin(t: &Ticket, id: &str, pinned: bool) -> Result<()> {
         t.here(NOT_IN_TEAM)?;
         local::set_pin(id, pinned)
+    }
+
+    pub fn set_account_info(
+        t: &Ticket,
+        id: &str,
+        info: Option<ProfileAccountInfo>,
+        force_snapshot: bool,
+        preserve_history_if_empty: bool,
+    ) -> Result<ProfileMeta> {
+        t.here(NOT_IN_TEAM)?;
+        let meta = local::set_account_info(id, info, force_snapshot, preserve_history_if_empty)?;
+        super::sync::touched();
+        Ok(meta)
+    }
+
+    pub(crate) fn apply_account_info_update(
+        existing: Option<&ProfileAccountInfo>,
+        incoming: Option<ProfileAccountInfo>,
+        force_snapshot: bool,
+        preserve_history_if_empty: bool,
+    ) -> Option<ProfileAccountInfo> {
+        local::apply_account_info_update(existing, incoming, force_snapshot, preserve_history_if_empty)
     }
 
     pub async fn set_folder(door: Door, t: &Ticket, id: &str, folder: &str) -> Result<()> {

@@ -181,6 +181,157 @@ pub(super) fn close_windows(pid: u32) -> bool {
     f.posted > 0
 }
 
+/// Return true when `h` is a real, titled Chromium browser top-level window rather than an
+/// invisible Chromium message/helper `Chrome_WidgetWin_1` window.
+#[cfg(windows)]
+unsafe fn is_real_chrome_window(h: windows_sys::Win32::Foundation::HWND, pid: u32) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetClassNameW, GetWindow, GetWindowLongW, GetWindowTextLengthW, GetWindowThreadProcessId,
+        GWL_STYLE, GW_OWNER, WS_CAPTION,
+    };
+    let mut owner = 0u32;
+    GetWindowThreadProcessId(h, &mut owner);
+    if owner != pid || !GetWindow(h, GW_OWNER).is_null() {
+        return false;
+    }
+    let mut name = [0u16; 32];
+    let n = GetClassNameW(h, name.as_mut_ptr(), name.len() as i32).max(0) as usize;
+    let target: [u16; 18] = [
+        b'C' as u16, b'h' as u16, b'r' as u16, b'o' as u16, b'm' as u16, b'e' as u16,
+        b'_' as u16, b'W' as u16, b'i' as u16, b'd' as u16, b'g' as u16, b'e' as u16,
+        b't' as u16, b'W' as u16, b'i' as u16, b'n' as u16, b'_' as u16, b'1' as u16,
+    ];
+    if name[..n] != target {
+        return false;
+    }
+    let style = GetWindowLongW(h, GWL_STYLE) as u32;
+    (style & WS_CAPTION) != 0 && GetWindowTextLengthW(h) > 0
+}
+
+/// Restore and foreground the top-level Chromium window(s) of `pid` when it is already open.
+#[cfg(windows)]
+pub(super) fn focus_windows(pid: u32) -> bool {
+    use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM, RECT};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        BringWindowToTop, EnumWindows, GetWindowRect, IsIconic, SetForegroundWindow, SetWindowPos,
+        ShowWindow, HWND_NOTOPMOST, HWND_TOPMOST, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW,
+        SW_RESTORE, SW_SHOWNORMAL,
+    };
+    struct Find {
+        pid: u32,
+        focused: usize,
+    }
+    unsafe extern "system" fn each(h: HWND, l: LPARAM) -> BOOL {
+        // SAFETY: `l` is the Find below, alive for the whole EnumWindows call.
+        let f = unsafe { &mut *(l as *mut Find) };
+        // SAFETY: window handle enumerated by Win32 and validated as a real Chromium top-level window.
+        unsafe {
+            if is_real_chrome_window(h, f.pid) {
+                if IsIconic(h) != 0 {
+                    let _ = ShowWindow(h, SW_RESTORE);
+                } else {
+                    let _ = ShowWindow(h, SW_SHOWNORMAL);
+                }
+                let mut rect = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+                let got_rect = GetWindowRect(h, &mut rect) != 0;
+                let offscreen_or_tiny = got_rect
+                    && (rect.left < -1000
+                        || rect.top < -1000
+                        || (rect.right - rect.left) < 600
+                        || (rect.bottom - rect.top) < 450);
+                if offscreen_or_tiny {
+                    let _ = SetWindowPos(h, HWND_TOPMOST, 80, 60, 1280, 840, SWP_SHOWWINDOW);
+                    let _ = SetWindowPos(h, HWND_NOTOPMOST, 80, 60, 1280, 840, SWP_SHOWWINDOW);
+                } else {
+                    let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW;
+                    let _ = SetWindowPos(h, HWND_TOPMOST, 0, 0, 0, 0, flags);
+                    let _ = SetWindowPos(h, HWND_NOTOPMOST, 0, 0, 0, 0, flags);
+                }
+                let _ = BringWindowToTop(h);
+                let _ = SetForegroundWindow(h);
+                f.focused += 1;
+            }
+        }
+        1
+    }
+    let mut f = Find { pid, focused: 0 };
+    // SAFETY: the callback reads `f` only during this call.
+    unsafe { EnumWindows(Some(each), &mut f as *mut Find as LPARAM) };
+    f.focused > 0
+}
+
+#[cfg(not(windows))]
+pub(super) fn focus_windows(_pid: u32) -> bool {
+    false
+}
+
+/// Minimize visible top-level Chromium window(s) of `pid` so background work stays hidden.
+#[cfg(windows)]
+pub(super) fn minimize_windows(pid: u32) -> bool {
+    use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, IsIconic, IsWindowVisible, ShowWindow, SW_MINIMIZE,
+    };
+    struct Find {
+        pid: u32,
+        minimized: usize,
+    }
+    unsafe extern "system" fn each(h: HWND, l: LPARAM) -> BOOL {
+        // SAFETY: `l` is the Find below, alive for the whole EnumWindows call.
+        let f = unsafe { &mut *(l as *mut Find) };
+        // SAFETY: window handle enumerated by Win32 and validated as a real visible Chromium window.
+        unsafe {
+            if IsWindowVisible(h) != 0 && is_real_chrome_window(h, f.pid) {
+                if IsIconic(h) == 0 {
+                    let _ = ShowWindow(h, SW_MINIMIZE);
+                }
+                f.minimized += 1;
+            }
+        }
+        1
+    }
+    let mut f = Find { pid, minimized: 0 };
+    // SAFETY: the callback reads `f` only during this call.
+    unsafe { EnumWindows(Some(each), &mut f as *mut Find as LPARAM) };
+    f.minimized > 0
+}
+
+#[cfg(not(windows))]
+pub(super) fn minimize_windows(_pid: u32) -> bool {
+    false
+}
+
+/// Return the visible, real top-level Chromium window handles (`HWND as usize`) belonging to `pid`.
+#[cfg(windows)]
+pub(super) fn chrome_windows(pid: u32) -> Vec<usize> {
+    use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{EnumWindows, IsWindowVisible};
+    struct Find {
+        pid: u32,
+        handles: Vec<usize>,
+    }
+    unsafe extern "system" fn each(h: HWND, l: LPARAM) -> BOOL {
+        // SAFETY: `l` is the Find below, alive for the whole EnumWindows call.
+        let f = unsafe { &mut *(l as *mut Find) };
+        // SAFETY: window handle enumerated by Win32 and validated as a real visible Chromium window.
+        unsafe {
+            if IsWindowVisible(h) != 0 && is_real_chrome_window(h, f.pid) {
+                f.handles.push(h as usize);
+            }
+        }
+        1
+    }
+    let mut f = Find { pid, handles: Vec::new() };
+    // SAFETY: the callback reads `f` only during this call.
+    unsafe { EnumWindows(Some(each), &mut f as *mut Find as LPARAM) };
+    f.handles
+}
+
+#[cfg(not(windows))]
+pub(super) fn chrome_windows(_pid: u32) -> Vec<usize> {
+    Vec::new()
+}
+
 /// The browser socket a browser started with a debugging port wrote into `udd`.
 pub(super) fn cdp_in(udd: &Path) -> Option<String> {
     let text = std::fs::read_to_string(udd.join("DevToolsActivePort")).ok()?;

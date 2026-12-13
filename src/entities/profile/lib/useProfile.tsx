@@ -17,10 +17,10 @@ import { t } from "../../../shared/i18n";
 import { pendingProxyIds, proxyList, type ProxyEntry } from "../../proxy";
 import { fingerprintList, type FingerprintEntry } from "../../fingerprint";
 import { trashRestore } from "../../trash/model/api";
-import type { ProfileMeta, ProfileForm } from "../model/types";
+import type { ProfileAccountInfo, ProfileMeta, ProfileForm } from "../model/types";
 import {
   profileList, profileGet, profileSave, profileDelete, profileClone,
-  profileSetPin, profileSetFolder, profileBindProxy, profileImport,
+  profileSetPin, profileSetAccountInfo, profileSetFolder, profileBindProxy, profileImport,
   processList, processKill, launch, launchCancel, syncLaunch, profileUnlock,
   folderAdd, folderDelete, folderRename, cookiesExportToFile, cookiesImport, enrichPicksForPreset,
 } from "../model/api";
@@ -258,6 +258,8 @@ export type ProfileStore = {
   renameProfile: (id: string, name: string) => Promise<boolean>;
   /** Replaces a profile's notes; false when it failed. */
   setNotes: (id: string, notes: string) => Promise<boolean>;
+  /** Saves a profile's structured account/channel dossier and returns the updated row on success. */
+  setAccountInfo: (id: string, info: ProfileAccountInfo | null, recordSnapshot?: boolean) => Promise<ProfileMeta | null>;
   /** Binds a proxy, or none for a direct connection; false when it failed. */
   bindProxy: (id: string, proxyId: string | null) => Promise<boolean>;
   /** Rows the backend answered for a change made elsewhere (sync); pending edits stay on top. */
@@ -844,6 +846,30 @@ export const useProfile = create<ProfileStore>((set, get) => ({
   setNotes: (id, notes) =>
     patchRow(set, get, id, { notes }, (real) => patchStored(real, (s) => { s.notes = notes; }),
       (was) => t("useProfile.notesFailed", { name: was }), (p) => profileRefusal(p, "edit") ?? lockedRefusal(p)),
+  setAccountInfo: async (id, info, recordSnapshot = false) => {
+    const before = get().profiles.find((p) => p.id === id);
+    if (!before) return null;
+    const refused = profileRefusal(before, "edit") ?? lockedRefusal(before);
+    if (refused) {
+      toast.fail({ title: `Không thể lưu hồ sơ “${before.name}”`, detail: refused });
+      return null;
+    }
+    const edit = beginEdit(id, { account_info: info }, before);
+    showLocal(set, get);
+    try {
+      const real = await resolveId(id);
+      if (!real) { endEdit(edit); return null; }
+      const updated = await profileSetAccountInfo(real, info, recordSnapshot);
+      endEdit(edit);
+      putRows(set, get, [updated]);
+      return updated;
+    } catch (e) {
+      endEdit(edit);
+      putBack(set, get, edit);
+      toast.fail({ title: `Không thể lưu hồ sơ “${before.name}”`, detail: e });
+      return null;
+    }
+  },
   bindProxy: (id, proxyId) =>
     patchRow(set, get, id, { proxy_id: proxyId }, (real) => profileBindProxy(real, proxyId),
       (was) => t("useProfile.bindFailed", { name: was }),

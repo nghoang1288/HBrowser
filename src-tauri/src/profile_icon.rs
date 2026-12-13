@@ -9,7 +9,7 @@ use tiny_skia::{Color, FillRule, Paint, PathBuilder, Pixmap, Transform};
 
 const FONT: &[u8] = include_bytes!("../assets/NotoSans-Bold.ttf");
 /// The product mark, drawn into the accent band so a profile icon still reads
-/// as ShardX at a glance.
+/// as HBrowser at a glance.
 const MARK: &[u8] = include_bytes!("../icons/icon.png");
 
 /// Rendered at 512 and downscaled by the toolkit.

@@ -246,6 +246,7 @@ pub(in crate::space) fn restore(id: &str) -> Result<profile::ProfileMeta> {
         tags: None,
         sync: None,
         protected: stored.meta.lock.is_some(),
+        account_info: stored.meta.account_info.clone(),
     })
 }
 

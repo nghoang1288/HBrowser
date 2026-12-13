@@ -708,6 +708,7 @@ export function seed(): MockState {
       // `window.__shardxMockProfilePasswords = true`, set before load: the switch is on (#127).
       profile_passwords: !!(window as { __shardxMockProfilePasswords?: boolean }).__shardxMockProfilePasswords,
       minimize_to_tray: false,
+      close_profiles_on_quit: false,
       extra_args: "",
       ext_update_check: true,
       api_enabled: true,

@@ -44,6 +44,19 @@ export function GeneralSection({ s, setS, p, setP }: SettingsProps) {
           <Switch aria-labelledby={labelId} aria-describedby={helpId} checked={s.minimize_to_tray ?? true} onChange={(on) => setS({ ...s, minimize_to_tray: on })} />
         )}
       />
+      <SettingRow
+        id="close-profiles-on-quit"
+        title={t("settings.closeProfilesOnQuitLabel")}
+        help={t("settings.closeProfilesOnQuitHelp")}
+        control={({ labelId, helpId }) => (
+          <Switch
+            aria-labelledby={labelId}
+            aria-describedby={helpId}
+            checked={s.close_profiles_on_quit ?? false}
+            onChange={(on) => setS({ ...s, close_profiles_on_quit: on })}
+          />
+        )}
+      />
       {/* Its help says plainly where the request goes from (owner, §3.8). */}
       <SettingRow
         id="ext-update-check"

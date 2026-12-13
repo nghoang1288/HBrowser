@@ -165,6 +165,7 @@ pub fn meta(team: &str, row: &ProfileRow, detail: Option<&StoredProfile>, device
         tags: Some(row.card.tags.clone()),
         sync: None,
         protected: false,
+        account_info: detail.and_then(|d| d.meta.account_info.clone()),
     }
 }
 

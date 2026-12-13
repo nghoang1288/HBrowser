@@ -121,8 +121,8 @@ const KNOWN: ReadonlyArray<readonly [RegExp, string]> = [
   [/\bis already running\b/i, "errors.alreadyRunning"],
   [/\bnot installed yet\b/i, "errors.engineMissing"],
   // A start or a GPU check while the engine folder is swapped (runtime.rs UPDATING).
-  [/\bthe ShardBrowser engine is being updated\b/i, "errors.engineUpdating"],
-  [/\bHost platform has no published ShardBrowser engine archive\b/i, "errors.engineNoPlatform"],
+  [/\bthe HBrowser engine is being updated\b/i, "errors.engineUpdating"],
+  [/\bHost platform has no published HBrowser engine archive\b/i, "errors.engineNoPlatform"],
   [/\bbound to a proxy that no longer exists\b/i, "errors.proxyMissing"],
   [/\bauth failed\b|\bno acceptable auth method\b/i, "errors.proxyAuth"],
   [/\btimed out\b|\bos error (?:60|10060)\b/i, "errors.timedOut"],
@@ -176,7 +176,7 @@ export function explainError(e: unknown): string | undefined {
   const room = /\bnot enough free disk space (?:for the update|to unpack it): it needs (?:about )?(\d+) MB,? (?:and )?(\d+) MB is free\b/i.exec(raw);
   if (room) return t("errors.diskSpace", { need: fmtBytes(Number(room[1]) * 2 ** 20), free: fmtBytes(Number(room[2]) * 2 ** 20) });
   // runtime.rs runtime_install, refused for the launcher's version.
-  const old = /\bneeds ShardBrowser Launcher (\S+) or newer\b.*?\byou are on (\S+?)\.(?:\s|$)/i.exec(raw);
+  const old = /\bneeds HBrowser (\S+) or newer\b.*?\byou are on (\S+?)\.(?:\s|$)/i.exec(raw);
   if (old) return t("errors.engineNeedsLauncher", { need: old[1], have: old[2] });
   for (const [re, key] of KNOWN) if (re.test(raw)) return t(key);
   return raw;

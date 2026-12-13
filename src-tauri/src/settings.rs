@@ -35,9 +35,9 @@ pub struct Settings {
     /// "real" (let ShardX use the host's real screen).
     #[serde(default)]
     pub screen_resolution_mode: Option<String>,
-    /// Offer to fill fields a generated identity fits. Never applies to a
-    /// synchronised launch — input is already mirrored there.
-    #[serde(default = "default_true")]
+    /// Offer to fill fields a generated identity fits. Disabled by default so
+    /// the floating panel does not interrupt background workflows.
+    #[serde(default)]
     pub helper_enabled: bool,
     /// Profile's camera is ShardX's rather than the machine's. On by default:
     /// the host's real camera contradicts the fingerprint and links profiles.
@@ -55,6 +55,10 @@ pub struct Settings {
     /// Hide the launcher to the system tray on close instead of quitting.
     #[serde(default = "default_minimize_to_tray")]
     pub minimize_to_tray: bool,
+    /// Automatically close all running profile browsers when quitting HBrowser.
+    /// Off by default: quitting asks whether to close or keep local profiles open.
+    #[serde(default)]
+    pub close_profiles_on_quit: bool,
     /// Appended to every launch, one per line. Applied last, so a repeat wins.
     #[serde(default)]
     pub extra_args: String,
@@ -78,6 +82,10 @@ pub struct Settings {
     /// (see `ensure_secret`); rotating it invalidates issued tokens.
     #[serde(default)]
     pub api_secret: String,
+    /// Enable CDP debugging port even when launching profiles from the desktop UI.
+    /// Defaults to true in Portable Edition so Hvideo Publisher can attach immediately.
+    #[serde(default = "default_true")]
+    pub ui_enable_cdp: bool,
 }
 
 fn default_true() -> bool {
@@ -97,7 +105,7 @@ fn default_api_enabled() -> bool {
 }
 
 fn default_api_port() -> u16 {
-    40325
+    40326
 }
 
 /// Why the settings file could not be read, if it could not. The file is kept
@@ -116,18 +124,20 @@ fn defaults() -> Settings {
         store_proxy: None,
         change_ip_hotkey: None,
         screen_resolution_mode: Some("fingerprint".into()),
-        helper_enabled: default_true(),
+        helper_enabled: false,
         camera_enabled: default_true(),
         show_profile_name: default_true(),
         profile_passwords: false,
         helper_triggers: Vec::new(),
         minimize_to_tray: default_minimize_to_tray(),
+        close_profiles_on_quit: false,
         extra_args: String::new(),
         data_root: None,
         ext_update_check: default_true(),
         api_enabled: default_api_enabled(),
         api_port: default_api_port(),
         api_secret: String::new(),
+        ui_enable_cdp: default_true(),
     }
 }
 
