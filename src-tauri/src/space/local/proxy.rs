@@ -68,6 +68,17 @@ impl ProxyEntry {
     }
 }
 
+impl ProxyEntry {
+    /// As `to_proxy_server_arg`; `tls` sends an HTTP proxy as `https://`, on the same port.
+    pub fn to_proxy_server_arg_tls(&self, tls: bool) -> String {
+        let arg = self.to_proxy_server_arg();
+        match self.kind {
+            ProxyKind::Http if tls => format!("https{}", &arg["http".len()..]),
+            _ => arg,
+        }
+    }
+}
+
 /// A username or password as it may appear inside a proxy URL.
 ///
 /// Form encoding was used here, and it writes a space as "+" — which is a
@@ -232,10 +243,10 @@ pub(in crate::space) fn get(id: &str) -> Result<Option<ProxyEntry>> {
 /// How long one step of a test may take. A proxy that has not answered in
 /// this long is not one anybody would browse through, and the operator is
 /// waiting on a whole list of them, not on this one.
-const STEP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(6);
+pub(in crate::space) const STEP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(6);
 
 /// The cap on one probe end to end, however many steps it takes.
-const TEST_DEADLINE: std::time::Duration = std::time::Duration::from_secs(12);
+pub(in crate::space) const TEST_DEADLINE: std::time::Duration = std::time::Duration::from_secs(12);
 
 /// What a probe asks the proxy to reach. A name, not an address: a proxy that
 /// cannot resolve is no use to a browser, which hands it names (`socks5h`).
@@ -267,7 +278,7 @@ pub(crate) fn parse_host_port(raw: &str, default_port: u16) -> Option<(String, u
 }
 
 /// What the reach probe asks for: the host set in Settings (#157), else example.com:443.
-fn probe_target() -> (String, u16) {
+pub(in crate::space) fn probe_target() -> (String, u16) {
     crate::settings::load()
         .ok()
         .and_then(|s| s.probe_host)
@@ -371,25 +382,10 @@ async fn probe_inner(entry: &ProxyEntry) -> Result<u128> {
     use tokio::net::TcpStream;
     use tokio::time::{timeout, Instant};
 
-    // An HTTPS proxy speaks TLS on its own port, so a raw socket writing a
-    // plaintext CONNECT at it was talking to the wrong layer — every one of
-    // them failed the probe and only the geo request, which does wrap TLS,
-    // ever got through. Ask over a client that can do it instead.
+    // An HTTPS proxy is checked only over TLS: ShardX roots, else public ones.
     let (probe_host, probe_port) = probe_target();
     if matches!(entry.kind, ProxyKind::Https) {
-        let started = Instant::now();
-        let proxy = reqwest::Proxy::all(&entry.to_proxy_server_arg()).context("bad proxy URL")?;
-        let client = reqwest::Client::builder()
-            .timeout(STEP_TIMEOUT)
-            .connect_timeout(std::time::Duration::from_secs(4))
-            .proxy(proxy)
-            .build()?;
-        let url = format!("https://{probe_host}:{probe_port}/");
-        let resp = client.head(&url).send().await.context("the proxy did not carry the request")?;
-        if !resp.status().is_success() && !resp.status().is_redirection() {
-            anyhow::bail!("the proxy answered {} for {url}", resp.status());
-        }
-        return Ok(started.elapsed().as_millis());
+        return Ok(super::proxy_tls::probe(entry, None).await?.ms);
     }
 
     let started = Instant::now();
@@ -438,42 +434,51 @@ async fn probe_inner(entry: &ProxyEntry) -> Result<u128> {
                 .await
                 .context("the CONNECT reply stopped half-way")??;
         }
-        // Https is answered above, over a client that speaks TLS to the proxy.
-        ProxyKind::Http | ProxyKind::Https => {
-            // CONNECT with Basic auth; read until CRLFCRLF to avoid clipping headers.
-            use base64::{engine::general_purpose::STANDARD, Engine as _};
-            let mut req = format!(
-                "CONNECT {probe_host}:{probe_port} HTTP/1.1\r\n\
-                 Host: {probe_host}:{probe_port}\r\n"
-            );
-            if !entry.username.is_empty() || !entry.password.is_empty() {
-                let creds = format!("{}:{}", entry.username, entry.password);
-                let encoded = STANDARD.encode(creds.as_bytes());
-                req.push_str(&format!("Proxy-Authorization: Basic {encoded}\r\n"));
-            }
-            req.push_str("Proxy-Connection: keep-alive\r\n\r\n");
-            stream.write_all(req.as_bytes()).await?;
-
-            // Read until CRLFCRLF or 4 KB cap.
-            let mut buf = Vec::with_capacity(512);
-            let mut tmp = [0u8; 256];
-            let head: String = loop {
-                let n = timeout(STEP_TIMEOUT, stream.read(&mut tmp))
-                    .await
-                    .context("the proxy accepted the connection but never answered CONNECT")??;
-                if n == 0 { break String::from_utf8_lossy(&buf).to_string(); }
-                buf.extend_from_slice(&tmp[..n]);
-                if buf.windows(4).any(|w| w == b"\r\n\r\n") || buf.len() > 4096 {
-                    break String::from_utf8_lossy(&buf).to_string();
-                }
-            };
-            let first_line = head.lines().next().unwrap_or("");
-            if !first_line.starts_with("HTTP/1.1 200") && !first_line.starts_with("HTTP/1.0 200") {
-                anyhow::bail!("CONNECT failed: {first_line}");
-            }
-        }
+        // Https is answered above, over TLS.
+        ProxyKind::Http | ProxyKind::Https => http_connect(&mut stream, entry, &probe_host, probe_port).await?,
     }
     Ok(started.elapsed().as_millis())
+}
+
+/// HTTP CONNECT with Basic auth over `stream`, plain or TLS; Ok on a 200.
+pub(in crate::space) async fn http_connect<S>(stream: &mut S, entry: &ProxyEntry, probe_host: &str, probe_port: u16) -> Result<()>
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+{
+    use base64::{engine::general_purpose::STANDARD, Engine as _};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::time::timeout;
+    let mut req = format!(
+        "CONNECT {probe_host}:{probe_port} HTTP/1.1\r\n\
+         Host: {probe_host}:{probe_port}\r\n"
+    );
+    if !entry.username.is_empty() || !entry.password.is_empty() {
+        let creds = format!("{}:{}", entry.username, entry.password);
+        let encoded = STANDARD.encode(creds.as_bytes());
+        req.push_str(&format!("Proxy-Authorization: Basic {encoded}\r\n"));
+    }
+    req.push_str("Proxy-Connection: keep-alive\r\n\r\n");
+    stream.write_all(req.as_bytes()).await?;
+    stream.flush().await?;
+
+    // Read until CRLFCRLF or 4 KB cap.
+    let mut buf = Vec::with_capacity(512);
+    let mut tmp = [0u8; 256];
+    let head: String = loop {
+        let n = timeout(STEP_TIMEOUT, stream.read(&mut tmp))
+            .await
+            .context("the proxy accepted the connection but never answered CONNECT")??;
+        if n == 0 { break String::from_utf8_lossy(&buf).to_string(); }
+        buf.extend_from_slice(&tmp[..n]);
+        if buf.windows(4).any(|w| w == b"\r\n\r\n") || buf.len() > 4096 {
+            break String::from_utf8_lossy(&buf).to_string();
+        }
+    };
+    let first_line = head.lines().next().unwrap_or("");
+    if !first_line.starts_with("HTTP/1.1 200") && !first_line.starts_with("HTTP/1.0 200") {
+        anyhow::bail!("CONNECT failed: {first_line}");
+    }
+    Ok(())
 }
 
 // ---- Bulk import ----
@@ -606,28 +611,50 @@ fn add_new(proxies: &mut Vec<ProxyEntry>, entries: Vec<ProxyEntry>) -> usize {
 
 // ---- UDP probe (SOCKS5 UDP_ASSOCIATE; RFC 1928 §7) ----
 
-/// The STUN address, resolved once. Testing a list of proxies asked DNS for
-/// the same name on every one of them.
-static STUN_ADDR: std::sync::OnceLock<(std::net::Ipv4Addr, u16)> = std::sync::OnceLock::new();
+/// The STUN addresses, resolved once per family. Testing a list of proxies
+/// asked DNS for the same name on every one of them.
+static STUN_V4: std::sync::OnceLock<SocketAddr> = std::sync::OnceLock::new();
+static STUN_V6: std::sync::OnceLock<SocketAddr> = std::sync::OnceLock::new();
 
-/// Resolve a public STUN server to IPv4 (probe target for the UDP relay).
-async fn resolve_stun_ipv4() -> Result<(std::net::Ipv4Addr, u16)> {
+/// stun.l.google.com over IPv6, for a resolver that withholds AAAA on a machine without IPv6 (#179).
+const STUN_V6_FALLBACK: &str = "[2001:4860:4864:5:8000::1]:19302";
+/// stun.l.google.com over IPv4, for a resolver that has not answered in time (#226).
+const STUN_V4_FALLBACK: &str = "74.125.250.129:19302";
+/// A STUN name not resolved in this long gets its family's literal: a resolver sitting on AAAA held every probe (#226).
+const STUN_LOOKUP_CAP: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// `lookup`'s answer, or None once `cap` has passed.
+async fn within<T>(cap: std::time::Duration, lookup: impl std::future::Future<Output = Option<T>>) -> Option<T> {
+    tokio::time::timeout(cap, lookup).await.ok().flatten()
+}
+
+/// A public STUN server of one family: what the relay is asked to reach.
+async fn resolve_stun(v6: bool) -> Result<SocketAddr> {
+    // A v4-mapped answer is the resolver standing in for an AAAA it did not ask for.
+    let of_family = |a: &SocketAddr| match a.ip() {
+        std::net::IpAddr::V4(_) => !v6,
+        std::net::IpAddr::V6(ip) => v6 && ip.to_ipv4_mapped().is_none(),
+    };
     // The operator's own (#157): Google's and Cloudflare's are unreachable
     // from some networks. Resolved each time, so a changed setting applies at once.
     let custom = crate::settings::load().ok().and_then(|s| s.stun_server).filter(|h| !h.trim().is_empty());
     if let Some(raw) = custom {
         let (host, port) = parse_host_port(&raw, 3478).context("the STUN server in Settings is not a host[:port]")?;
-        let addrs = tokio::net::lookup_host((host.as_str(), port))
-            .await
-            .with_context(|| format!("the STUN server in Settings ({host}) did not resolve"))?;
-        for a in addrs {
-            if let std::net::IpAddr::V4(v4) = a.ip() {
-                return Ok((v4, a.port()));
+        let lookup = async { tokio::net::lookup_host((host.as_str(), port)).await.map(|mut a| a.find(|a| of_family(a))) };
+        if v6 {
+            // Without an AAAA in time, IPv6 is asked of the defaults below.
+            if let Some(a) = within(STUN_LOOKUP_CAP, async { lookup.await.ok().flatten() }).await {
+                return Ok(a);
+            }
+        } else {
+            match lookup.await.with_context(|| format!("the STUN server in Settings ({host}) did not resolve"))? {
+                Some(a) => return Ok(a),
+                None => anyhow::bail!("the STUN server in Settings ({host}) has no IPv4 address"),
             }
         }
-        anyhow::bail!("the STUN server in Settings ({host}) has no IPv4 address");
     }
-    if let Some(hit) = STUN_ADDR.get() {
+    let cache = if v6 { &STUN_V6 } else { &STUN_V4 };
+    if let Some(hit) = cache.get() {
         return Ok(*hit);
     }
     const HOSTS: &[&str] = &[
@@ -635,18 +662,20 @@ async fn resolve_stun_ipv4() -> Result<(std::net::Ipv4Addr, u16)> {
         "stun1.l.google.com:19302",
         "stun.cloudflare.com:3478",
     ];
-    for h in HOSTS {
-        if let Ok(addrs) = tokio::net::lookup_host(*h).await {
-            for a in addrs {
-                if let std::net::IpAddr::V4(v4) = a.ip() {
-                    let hit = (v4, a.port());
-                    let _ = STUN_ADDR.set(hit);
-                    return Ok(hit);
+    let found = within(STUN_LOOKUP_CAP, async {
+        for h in HOSTS {
+            if let Ok(mut addrs) = tokio::net::lookup_host(*h).await {
+                if let Some(hit) = addrs.find(|a| of_family(a)) {
+                    return Some(hit);
                 }
             }
         }
-    }
-    anyhow::bail!("no STUN server resolved to IPv4")
+        None
+    })
+    .await;
+    let hit = found.unwrap_or_else(|| (if v6 { STUN_V6_FALLBACK } else { STUN_V4_FALLBACK }).parse().expect("a literal address"));
+    let _ = cache.set(hit);
+    Ok(hit)
 }
 
 /// Can THIS process send UDP at all? Answers the question the relay probe
@@ -656,7 +685,7 @@ async fn resolve_stun_ipv4() -> Result<(std::net::Ipv4Addr, u16)> {
 pub async fn can_send_udp_directly() -> bool {
     use tokio::net::UdpSocket;
     use tokio::time::{timeout, Duration};
-    let Ok((ip, port)) = resolve_stun_ipv4().await else {
+    let Ok(stun) = resolve_stun(false).await else {
         return false;
     };
     let Ok(sock) = UdpSocket::bind("0.0.0.0:0").await else {
@@ -664,7 +693,7 @@ pub async fn can_send_udp_directly() -> bool {
     };
     let mut req = vec![0x00u8, 0x01, 0x00, 0x00, 0x21, 0x12, 0xA4, 0x42];
     req.extend_from_slice(&uuid::Uuid::new_v4().as_bytes()[..12]);
-    if sock.send_to(&req, (ip, port)).await.is_err() {
+    if sock.send_to(&req, stun).await.is_err() {
         return false;
     }
     let mut buf = [0u8; 512];
@@ -674,19 +703,99 @@ pub async fn can_send_udp_directly() -> bool {
     )
 }
 
+/// What a SOCKS5 relay carried, by destination family (#179): the round trip
+/// through it to a STUN server over IPv4 and over IPv6.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct UdpReach {
+    pub v4_ms: Option<u128>,
+    pub v6_ms: Option<u128>,
+}
+
+impl UdpReach {
+    /// The faster family's round trip; None when neither came back.
+    pub fn ms(&self) -> Option<u128> {
+        match (self.v4_ms, self.v6_ms) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
+    }
+
+    /// QUIC sends names (ATYP=DOMAIN), so either family carries it; where it fails, Chrome uses TCP.
+    pub fn quic(&self) -> bool {
+        self.ms().is_some()
+    }
+
+    /// WebRTC through the relay needs IPv4: peers and most STUN/TURN servers are IPv4 addresses.
+    pub fn webrtc(&self) -> bool {
+        self.v4_ms.is_some()
+    }
+
+    pub fn families(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        if self.v4_ms.is_some() {
+            out.push("ipv4".to_string());
+        }
+        if self.v6_ms.is_some() {
+            out.push("ipv6".to_string());
+        }
+        out
+    }
+}
+
+/// The STUN servers a bind probe asks for, resolved: IPv4, and IPv6 too when `all`.
+pub(in crate::space) async fn stun_pair(all: bool) -> Result<Vec<SocketAddr>> {
+    // IPv6 is looked up only when it is asked.
+    let (v4, v6) = tokio::join!(resolve_stun(false), async { if all { resolve_stun(true).await.ok() } else { None } });
+    let targets = stun_targets(v4.as_ref().ok().copied(), v6, all);
+    if targets.is_empty() {
+        let why = v4.err().map(|e| format!(": {e}")).unwrap_or_default();
+        anyhow::bail!("could not resolve a STUN server to probe UDP with{why}");
+    }
+    Ok(targets)
+}
+
+/// The relay's round trip, whichever family answered first.
 pub async fn probe_udp(entry: &ProxyEntry) -> Result<u128> {
-    tokio::time::timeout(TEST_DEADLINE, probe_udp_inner(entry))
+    let reach = probe_udp_reach(entry, false).await?;
+    reach.ms().context("no UDP came back")
+}
+
+/// Both families through the relay. `all` waits for the second one too; without it
+/// the probe stops at IPv4, which alone decides the launch.
+pub async fn probe_udp_reach(entry: &ProxyEntry, all: bool) -> Result<UdpReach> {
+    let deadline = tokio::time::Instant::now() + TEST_DEADLINE;
+    // The lookups run beside the handshake; IPv6's is awaited only when IPv6 is asked.
+    let lookup = |v6: bool| {
+        let task = tokio::spawn(resolve_stun(v6));
+        async move { task.await.map_err(anyhow::Error::from).and_then(|r| r) }
+    };
+    let inner = probe_udp_inner(entry, lookup(false), lookup(true), all, deadline - std::time::Duration::from_millis(300));
+    tokio::time::timeout_at(deadline, inner)
         .await
         .map_err(|_| anyhow::anyhow!("the proxy did not finish the UDP exchange in time"))?
 }
 
-async fn probe_udp_inner(entry: &ProxyEntry) -> Result<u128> {
+async fn probe_udp_inner(
+    entry: &ProxyEntry,
+    stun_v4: impl std::future::Future<Output = Result<SocketAddr>>,
+    stun_v6: impl std::future::Future<Output = Result<SocketAddr>>,
+    all: bool,
+    deadline: tokio::time::Instant,
+) -> Result<UdpReach> {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::{TcpStream, UdpSocket};
     use tokio::time::{timeout, Duration, Instant};
 
+    if matches!(entry.kind, ProxyKind::Http) {
+        let v4 = stun_v4.await;
+        let v6 = if all { stun_v6.await.ok() } else { None };
+        if let (Err(e), None) = (&v4, v6) {
+            anyhow::bail!("could not resolve a STUN server to probe UDP with: {e}");
+        }
+        return probe_connect_udp(entry, v4.ok(), v6, all).await;
+    }
     if !matches!(entry.kind, ProxyKind::Socks5) {
-        anyhow::bail!("UDP probe only supported for SOCKS5");
+        anyhow::bail!("UDP probe only supported for SOCKS5 and HTTP");
     }
     let started = Instant::now();
     let mut tcp = timeout(
@@ -771,62 +880,187 @@ async fn probe_udp_inner(entry: &ProxyEntry) -> Result<u128> {
         other => anyhow::bail!("the proxy answered UDP_ASSOCIATE with address type {other:#x}"),
     };
 
-    // Probe with STUN binding request (DNS-port-53 often blocked, STUN passes).
-    let (stun_ip, stun_port) = resolve_stun_ipv4()
-        .await
-        .context("could not resolve a STUN server to probe UDP with")?;
-
     // Not connect(): a connected UDP socket accepts datagrams only from the
     // exact address it was pointed at, and a relay is free to answer from
     // another one — RFC 1928 names BND.ADDR as where to SEND, not as where
     // replies come from. Behind a VPN that rewrites source addresses this is
     // the difference between a working relay and a silent timeout.
-    let udp = UdpSocket::bind("0.0.0.0:0").await?;
-    let mut pkt: Vec<u8> = Vec::with_capacity(32);
-    // SOCKS5 UDP header: RSV(2)=0, FRAG=0, ATYP=IPv4, DST=<stun>, PORT.
-    pkt.extend_from_slice(&[0, 0, 0, 0x01]);
-    pkt.extend_from_slice(&stun_ip.octets());
-    pkt.extend_from_slice(&stun_port.to_be_bytes());
-    // STUN Binding Request (RFC 5389): type=0x0001, magic 0x2112A442, 12B txid.
-    let mut stun = vec![0x00u8, 0x01, 0x00, 0x00, 0x21, 0x12, 0xA4, 0x42];
-    stun.extend_from_slice(&uuid::Uuid::new_v4().as_bytes()[..12]);
-    pkt.extend_from_slice(&stun);
-    udp.send_to(&pkt, bind_addr)
-        .await
-        .with_context(|| format!("could not send UDP to the relay at {bind_addr}"))?;
+    let udp = UdpSocket::bind(if bind_addr.is_ipv6() { "[::]:0" } else { "0.0.0.0:0" }).await?;
+    let mut relay = RelayStun { udp, relay: bind_addr, setup: started.elapsed(), asks: Vec::new(), stray: None };
 
-    // A relay bound to this socket's source port answers only this socket, so
-    // whatever arrives here is ours; the source is logged rather than trusted.
-    //
-    // Waited six seconds once. A relay that works answers in well under one,
-    // so all that bought was six seconds of nothing on every proxy without
-    // UDP — and an operator testing a list of them paid it per proxy. Now the
-    // wait is short and a second datagram covers the one thing the long wait
-    // was really protecting against: a single lost packet.
-    let mut buf = vec![0u8; 1500];
-    let first = timeout(Duration::from_millis(1200), udp.recv_from(&mut buf)).await;
-    let (n, from) = match first {
-        Ok(r) => r?,
-        Err(_) => {
-            udp.send_to(&pkt, bind_addr).await?;
-            timeout(Duration::from_millis(1800), udp.recv_from(&mut buf))
-                .await
-                .context(
-                    "no UDP came back. Either the proxy does not relay UDP, or this \
-                     machine cannot send UDP out — a VPN or a firewall that passes \
-                     TCP and drops UDP looks exactly like a proxy without it",
-                )??
-        }
+    // IPv4 alone first, in the window 2.1.6 gave it: relays that tear the whole association
+    // down over an IPv6 datagram lost the IPv4 answer too (#226).
+    let v4 = stun_v4.await;
+    let v4_rtt = match &v4 {
+        Ok(dst) => relay.ask(*dst, Duration::from_millis(1200), (Instant::now() + Duration::from_millis(3000)).min(deadline)).await?,
+        Err(_) => None,
     };
-    if from != bind_addr {
-        eprintln!("[launcher] UDP relay answered from {from}, associated at {bind_addr}");
-    }
-    if n < 20 {
-        anyhow::bail!("UDP reply too short ({n} bytes)");
+    // IPv6 once IPv4 is decided: for the test, or for a relay that carried no IPv4 (#179).
+    if all || v4_rtt.is_none() {
+        let v6 = timeout_at_or_none((Instant::now() + STUN_LOOKUP_CAP).min(deadline), stun_v6).await;
+        if let Some(Ok(dst)) = v6 {
+            let window = v4_rtt.map_or(Duration::from_millis(3000), |r| (r * 2).clamp(Duration::from_secs(1), Duration::from_secs(3)));
+            let resend = (window / 2).min(Duration::from_millis(1200));
+            // A relay that fails over IPv6 must not take IPv4's answer with it.
+            if let Err(e) = relay.ask(dst, resend, (Instant::now() + window).min(deadline)).await {
+                eprintln!("[launcher] UDP relay {bind_addr} failed over IPv6: {e:#}");
+            }
+        }
     }
     // RFC 1928: dropping TCP control tears down the relay; keep it alive.
     drop(tcp);
-    Ok(started.elapsed().as_millis())
+    let reach = relay.came_back();
+    if reach.ms().is_none() {
+        if let Some(head) = &relay.stray {
+            let hex: String = head.iter().map(|b| format!("{b:02x}")).collect();
+            eprintln!("[launcher] UDP relay {bind_addr} answered with no STUN answer of ours in it: {hex}");
+            anyhow::bail!("UDP came back from the relay, but not as an answer to the STUN request");
+        }
+        if let Err(e) = v4 {
+            anyhow::bail!("could not resolve a STUN server to probe UDP with: {e}");
+        }
+        anyhow::bail!(
+            "no UDP came back. Either the proxy does not relay UDP, or this \
+             machine cannot send UDP out — a VPN or a firewall that passes \
+             TCP and drops UDP looks exactly like a proxy without it"
+        );
+    }
+    Ok(reach)
+}
+
+/// `fut`'s output, or None at `at`.
+async fn timeout_at_or_none<T>(at: tokio::time::Instant, fut: impl std::future::Future<Output = T>) -> Option<T> {
+    tokio::time::timeout_at(at, fut).await.ok()
+}
+
+/// STUN through one SOCKS5 relay, one family at a time, every answer counted whenever it comes.
+struct RelayStun {
+    udp: tokio::net::UdpSocket,
+    relay: SocketAddr,
+    /// Connect, login and UDP_ASSOCIATE: part of every family's round trip, as before.
+    setup: std::time::Duration,
+    /// (IPv6, txid, sent at, round trip in ms)
+    asks: Vec<(bool, [u8; 12], tokio::time::Instant, Option<u128>)>,
+    /// The head of the first datagram that answered none of ours, for the log.
+    stray: Option<Vec<u8>>,
+}
+
+impl RelayStun {
+    /// Asks `dst`, again at `resend` after, and reads until it answers or `end`; answers its RTT.
+    async fn ask(&mut self, dst: SocketAddr, resend: std::time::Duration, end: tokio::time::Instant) -> Result<Option<std::time::Duration>> {
+        use tokio::time::Instant;
+        let mut txid = [0u8; 12];
+        txid.copy_from_slice(&uuid::Uuid::new_v4().as_bytes()[..12]);
+        let pkt = socks5_udp_stun(dst, &txid);
+        let sent = Instant::now();
+        self.send(&pkt).await?;
+        self.asks.push((dst.is_ipv6(), txid, sent, None));
+        let me = self.asks.len() - 1;
+        let mut resend_at = Some(sent + resend);
+        let mut buf = vec![0u8; 1500];
+        loop {
+            if self.asks[me].3.is_some() {
+                return Ok(Some(Instant::now() - sent));
+            }
+            let wake = resend_at.map_or(end, |r| r.min(end));
+            let Ok(r) = tokio::time::timeout_at(wake, self.udp.recv_from(&mut buf)).await else {
+                if Instant::now() >= end {
+                    return Ok(None);
+                }
+                resend_at = None;
+                self.send(&pkt).await?;
+                continue;
+            };
+            // Windows reports an ICMP "port unreachable" on the next read; what came back before stands.
+            let (n, from) = match r {
+                Err(e) if matches!(e.kind(), std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::ConnectionRefused) => continue,
+                r => r?,
+            };
+            let Some(a) = self.asks.iter_mut().find(|a| stun_success(&buf[..n], &a.1)) else {
+                self.stray.get_or_insert_with(|| buf[..n.min(48)].to_vec());
+                continue;
+            };
+            if a.3.is_none() {
+                a.3 = Some((self.setup + (Instant::now() - a.2)).as_millis());
+                if from != self.relay {
+                    eprintln!("[launcher] UDP relay answered from {from}, associated at {}", self.relay);
+                }
+            }
+        }
+    }
+
+    async fn send(&self, pkt: &[u8]) -> Result<()> {
+        self.udp.send_to(pkt, self.relay).await.with_context(|| format!("could not send UDP to the relay at {}", self.relay))?;
+        Ok(())
+    }
+
+    fn came_back(&self) -> UdpReach {
+        let mut reach = UdpReach::default();
+        for (v6, _, _, ms) in &self.asks {
+            if *v6 {
+                reach.v6_ms = reach.v6_ms.or(*ms);
+            } else {
+                reach.v4_ms = reach.v4_ms.or(*ms);
+            }
+        }
+        reach
+    }
+}
+
+/// The STUN servers a bind probe asks for: IPv4, and IPv6 only when `all`.
+pub(in crate::space) fn stun_targets(stun_v4: Option<SocketAddr>, stun_v6: Option<SocketAddr>, all: bool) -> Vec<SocketAddr> {
+    [stun_v4, stun_v6.filter(|_| all)].into_iter().flatten().collect()
+}
+
+/// An HTTP proxy relays UDP by bind: one tunnel, a context per STUN server.
+async fn probe_connect_udp(
+    entry: &ProxyEntry,
+    stun_v4: Option<SocketAddr>,
+    stun_v6: Option<SocketAddr>,
+    all: bool,
+) -> Result<UdpReach> {
+    let targets = stun_targets(stun_v4, stun_v6, all);
+    if targets.is_empty() {
+        anyhow::bail!("could not resolve a STUN server to probe UDP with");
+    }
+    let started = tokio::time::Instant::now();
+    let mut tcp = connect_tcp(entry).await?;
+    super::connect_udp::stun_reach(&mut tcp, entry, &targets, started).await
+}
+
+/// TCP to the proxy, Nagle off: capsules and small frames must not wait for an ACK.
+pub(in crate::space) async fn connect_tcp(entry: &ProxyEntry) -> Result<tokio::net::TcpStream> {
+    let host = entry.host.trim_start_matches('[').trim_end_matches(']');
+    let tcp = tokio::time::timeout(STEP_TIMEOUT, tokio::net::TcpStream::connect((host, entry.port)))
+        .await
+        .context("connect timeout")??;
+    let _ = tcp.set_nodelay(true);
+    Ok(tcp)
+}
+
+/// A STUN Binding Request (RFC 5389) to `dst`, in a SOCKS5 UDP header of its family (ATYP 1 or 4).
+fn socks5_udp_stun(dst: SocketAddr, txid: &[u8; 12]) -> Vec<u8> {
+    let mut pkt = vec![0u8, 0, 0];
+    match dst.ip() {
+        std::net::IpAddr::V4(ip) => {
+            pkt.push(0x01);
+            pkt.extend_from_slice(&ip.octets());
+        }
+        std::net::IpAddr::V6(ip) => {
+            pkt.push(0x04);
+            pkt.extend_from_slice(&ip.octets());
+        }
+    }
+    pkt.extend_from_slice(&dst.port().to_be_bytes());
+    pkt.extend_from_slice(&[0x00, 0x01, 0x00, 0x00, 0x21, 0x12, 0xA4, 0x42]);
+    pkt.extend_from_slice(txid);
+    pkt
+}
+
+/// A STUN Binding Success for `txid` anywhere in a relayed datagram: the cookie and our random
+/// txid decide, not the wrapper, which some relays fill in their own way (RSV, FRAG, ATYP or none; #226).
+fn stun_success(d: &[u8], txid: &[u8; 12]) -> bool {
+    d.windows(20).any(|w| w[..2] == [0x01, 0x01] && w[4..8] == [0x21, 0x12, 0xA4, 0x42] && w[8..] == txid[..])
 }
 
 // ---- Geo lookup ----
@@ -942,6 +1176,12 @@ pub(in crate::space) async fn change_ip(entry: &ProxyEntry, url: &str, before: O
         _ => false,
     };
     Ok(ChangeIp { before, after, changed })
+}
+
+/// `builder` through `entry`; an HTTPS proxy's certificate gets the same check as its test.
+pub(in crate::space) fn through(builder: reqwest::ClientBuilder, entry: &ProxyEntry) -> Result<reqwest::ClientBuilder> {
+    let builder = builder.proxy(reqwest_proxy(entry)?);
+    Ok(if entry.kind == ProxyKind::Https { builder.use_preconfigured_tls(super::proxy_tls::reqwest_tls()?) } else { builder })
 }
 
 /// `entry` as a reqwest proxy; SOCKS5 resolves names on the proxy (`socks5h`).
@@ -1118,7 +1358,7 @@ async fn geo_check_one(entry: Option<&ProxyEntry>, provider: &str) -> Result<Geo
         .timeout(STEP_TIMEOUT)
         .connect_timeout(std::time::Duration::from_secs(4));
     if let Some(entry) = entry {
-        builder = builder.proxy(reqwest_proxy(entry)?);
+        builder = through(builder, entry)?;
     } else {
         // Direct check: bypass any system proxy.
         builder = builder.no_proxy();
@@ -1218,7 +1458,8 @@ async fn geo_check_one(entry: Option<&ProxyEntry>, provider: &str) -> Result<Geo
     Ok(info)
 }
 
-/// Map ISO-3166 alpha-2 to BCP-47 locale (coarse).
+/// Map ISO-3166 alpha-2 to the language a Chrome there shows (coarse). Hispanic America is
+/// es-419: Chrome has no es-MX/es-PE pack, and its es-419 default list is "es-419,es" (#214).
 pub fn country_to_locale(cc: &str) -> &'static str {
     match cc.to_ascii_uppercase().as_str() {
         "US" => "en-US",
@@ -1229,27 +1470,25 @@ pub fn country_to_locale(cc: &str) -> &'static str {
         "IE" => "en-IE",
         "ZA" => "en-ZA",
         "IN" => "en-IN",
-        "DE" => "de-DE",
+        "DE" | "LI" => "de-DE",
         "AT" => "de-AT",
         "CH" => "de-CH",
-        "FR" => "fr-FR",
+        "FR" | "MC" => "fr-FR",
         "BE" => "fr-BE",
         "ES" => "es-ES",
-        "MX" => "es-MX",
-        "AR" => "es-AR",
-        "CO" => "es-CO",
-        "CL" => "es-CL",
-        "IT" => "it-IT",
+        "MX" | "AR" | "CO" | "CL" | "PE" | "VE" | "EC" | "BO" | "PY" | "UY" | "CR" | "PA" | "DO"
+        | "GT" | "HN" | "SV" | "NI" | "PR" | "CU" => "es-419",
+        "IT" | "SM" => "it-IT",
         "NL" => "nl-NL",
         "PL" => "pl-PL",
         "BR" => "pt-BR",
-        "PT" => "pt-PT",
-        "RO" => "ro-RO",
+        "PT" | "AO" | "MZ" => "pt-PT",
+        "RO" | "MD" => "ro-RO",
         "RU" => "ru-RU",
         "BY" => "be-BY",
         "UA" => "uk-UA",
         "TR" => "tr-TR",
-        "GR" => "el-GR",
+        "GR" | "CY" => "el-GR",
         "CZ" => "cs-CZ",
         "SK" => "sk-SK",
         "HU" => "hu-HU",
@@ -1257,12 +1496,17 @@ pub fn country_to_locale(cc: &str) -> &'static str {
         "FI" => "fi-FI",
         "NO" => "nb-NO",
         "DK" => "da-DK",
+        "EE" => "et-EE",
+        "LV" => "lv-LV",
+        "LT" => "lt",
         "BG" => "bg-BG",
         "HR" => "hr-HR",
         "SI" => "sl-SI",
         "RS" => "sr-RS",
         "IL" => "he-IL",
-        "SA" | "AE" | "EG" => "ar-SA",
+        // Chrome has one Arabic pack, "ar", and no regional Arabic in its language list.
+        "SA" | "AE" | "EG" | "IQ" | "JO" | "KW" | "QA" | "BH" | "OM" | "YE" | "LY" | "SY" | "SD" | "PS" => "ar",
+        "IR" => "fa",
         "ID" => "id-ID",
         "MY" => "ms-MY",
         "PH" => "fil-PH",
@@ -1296,11 +1540,42 @@ pub struct TestSnapshot {
     pub tcp_ms: Option<u128>,
     pub udp_ms: Option<u128>,
     pub udp_error: Option<String>,
+    /// What the relay carried: "ipv4", "ipv6" (#179). Empty on older results, which tried IPv4 only.
+    #[serde(default)]
+    pub udp_families: Vec<String>,
+    /// The check over TLS to the proxy passed (http, https): its round trip. None: failed or not tried.
+    #[serde(default)]
+    pub tls_ms: Option<u128>,
+    /// Why the TLS check failed; None when it passed or was not tried (SOCKS5).
+    #[serde(default)]
+    pub tls_error: Option<String>,
+    /// UDP by bind inside TLS, as `udp_ms` / `udp_families` without it.
+    #[serde(default)]
+    pub tls_udp_ms: Option<u128>,
+    #[serde(default)]
+    pub tls_udp_families: Vec<String>,
     /// Why there is no geo on this snapshot. Without it a failed probe reads
     /// as "no country", and the profile quietly launches on the host's clock.
     #[serde(default)]
     pub geo_error: Option<String>,
     pub provider: String,
+}
+
+impl TestSnapshot {
+    /// UDP inside TLS as this test found it.
+    pub fn tls_udp_reach(&self) -> UdpReach {
+        let has = |f: &str| self.tls_udp_families.iter().any(|x| x == f);
+        UdpReach { v4_ms: self.tls_udp_ms.filter(|_| has("ipv4")), v6_ms: self.tls_udp_ms.filter(|_| has("ipv6")) }
+    }
+
+    /// The relay as this test found it; a result from before #179 stands for IPv4.
+    pub fn udp_reach(&self) -> UdpReach {
+        let has = |f: &str| self.udp_families.iter().any(|x| x == f);
+        UdpReach {
+            v4_ms: self.udp_ms.filter(|_| self.udp_families.is_empty() || has("ipv4")),
+            v6_ms: self.udp_ms.filter(|_| has("ipv6")),
+        }
+    }
 }
 
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
@@ -1451,10 +1726,25 @@ pub(in crate::space) async fn measure(entry: &ProxyEntry) -> TestSnapshot {
     let now = unix_now();
 
     let udp_fut = async {
-        if matches!(entry.kind, ProxyKind::Socks5) {
-            Some(probe_udp(entry).await)
+        if matches!(entry.kind, ProxyKind::Socks5 | ProxyKind::Http) {
+            Some(probe_udp_reach(entry, true).await)
         } else {
             None
+        }
+    };
+    // An HTTP proxy is tried with TLS on the same port too; an HTTPS one only with it.
+    let tls_fut = async {
+        if matches!(entry.kind, ProxyKind::Http | ProxyKind::Https) {
+            Some(super::proxy_tls::probe(entry, Some(true)).await)
+        } else {
+            None
+        }
+    };
+    let plain_fut = async {
+        if matches!(entry.kind, ProxyKind::Https) {
+            None
+        } else {
+            Some(probe(entry).await)
         }
     };
     // Timed, so a proxy that refuses the probe's host but carries everything
@@ -1464,8 +1754,25 @@ pub(in crate::space) async fn measure(entry: &ProxyEntry) -> TestSnapshot {
         let res = geo_check(entry, None).await;
         (res, started.elapsed().as_millis())
     };
-    let (tcp_res, udp_res, (geo_res, geo_ms)) =
-        tokio::join!(probe(entry), udp_fut, geo_fut);
+    let (plain_res, udp_res, tls_res, (geo_res, geo_ms)) =
+        tokio::join!(plain_fut, udp_fut, tls_fut, geo_fut);
+    let tls_udp: Option<Result<UdpReach, String>> = tls_res
+        .as_ref()
+        .and_then(|r| r.as_ref().ok())
+        .and_then(|t| t.udp.as_ref())
+        .map(|u| u.as_ref().copied().map_err(|e| e.to_string()));
+    // HTTPS: the TLS check is the reach, and its UDP is the proxy's UDP.
+    let (tcp_res, udp_res): (Result<u128>, Option<Result<UdpReach, String>>) = match plain_res {
+        Some(plain) => (plain, udp_res.map(|r| r.map_err(|e| e.to_string()))),
+        None => (
+            match &tls_res {
+                Some(Ok(t)) => Ok(t.ms),
+                Some(Err(e)) => Err(anyhow::anyhow!("{e:#}")),
+                None => Err(anyhow::anyhow!("not tried")),
+            },
+            tls_udp.clone(),
+        ),
+    };
 
     // An answer from a geo service IS the proxy working: the request went out
     // through it and came back. So its address is kept whenever it arrived,
@@ -1507,10 +1814,18 @@ pub(in crate::space) async fn measure(entry: &ProxyEntry) -> TestSnapshot {
         tcp_ms: tcp_res.ok().or(if geo_res.is_ok() { Some(geo_ms) } else { None }),
         udp_ms: udp_res
             .as_ref()
-            .and_then(|r| r.as_ref().ok().copied()),
+            .and_then(|r| r.as_ref().ok().and_then(|u| u.ms())),
         udp_error: udp_res
             .as_ref()
-            .and_then(|r| r.as_ref().err().map(|e| e.to_string())),
+            .and_then(|r| r.as_ref().err().cloned()),
+        udp_families: udp_res
+            .as_ref()
+            .and_then(|r| r.as_ref().ok().map(|u| u.families()))
+            .unwrap_or_default(),
+        tls_ms: tls_res.as_ref().and_then(|r| r.as_ref().ok().map(|t| t.ms)),
+        tls_error: tls_res.as_ref().and_then(|r| r.as_ref().err().map(|e| format!("{e:#}"))),
+        tls_udp_ms: tls_udp.as_ref().and_then(|r| r.as_ref().ok().and_then(|u| u.ms())),
+        tls_udp_families: tls_udp.as_ref().and_then(|r| r.as_ref().ok().map(|u| u.families())).unwrap_or_default(),
         geo_error,
         provider,
     }
@@ -1561,6 +1876,57 @@ pub fn country_to_timezone(cc: &str) -> &'static str {
         "IL" => "Asia/Jerusalem",
         "SA" => "Asia/Riyadh",
         "AE" => "Asia/Dubai",
+        // Every country country_to_locale names has a zone here, so none starts on UTC.
+        "IE" => "Europe/Dublin",
+        "ZA" => "Africa/Johannesburg",
+        "LI" => "Europe/Vaduz",
+        "MC" => "Europe/Monaco",
+        "BE" => "Europe/Brussels",
+        "SM" => "Europe/San_Marino",
+        "SK" => "Europe/Bratislava",
+        "MD" => "Europe/Chisinau",
+        "BY" => "Europe/Minsk",
+        "CY" => "Asia/Nicosia",
+        "EE" => "Europe/Tallinn",
+        "LV" => "Europe/Riga",
+        "LT" => "Europe/Vilnius",
+        "BG" => "Europe/Sofia",
+        "HR" => "Europe/Zagreb",
+        "SI" => "Europe/Ljubljana",
+        "RS" => "Europe/Belgrade",
+        "CO" => "America/Bogota",
+        "CL" => "America/Santiago",
+        "PE" => "America/Lima",
+        "VE" => "America/Caracas",
+        "EC" => "America/Guayaquil",
+        "BO" => "America/La_Paz",
+        "PY" => "America/Asuncion",
+        "UY" => "America/Montevideo",
+        "CR" => "America/Costa_Rica",
+        "PA" => "America/Panama",
+        "DO" => "America/Santo_Domingo",
+        "GT" => "America/Guatemala",
+        "HN" => "America/Tegucigalpa",
+        "SV" => "America/El_Salvador",
+        "NI" => "America/Managua",
+        "PR" => "America/Puerto_Rico",
+        "CU" => "America/Havana",
+        "AO" => "Africa/Luanda",
+        "MZ" => "Africa/Maputo",
+        "EG" => "Africa/Cairo",
+        "IQ" => "Asia/Baghdad",
+        "JO" => "Asia/Amman",
+        "KW" => "Asia/Kuwait",
+        "QA" => "Asia/Qatar",
+        "BH" => "Asia/Bahrain",
+        "OM" => "Asia/Muscat",
+        "YE" => "Asia/Aden",
+        "LY" => "Africa/Tripoli",
+        "SY" => "Asia/Damascus",
+        "SD" => "Africa/Khartoum",
+        "PS" => "Asia/Hebron",
+        "IR" => "Asia/Tehran",
+        "PH" => "Asia/Manila",
         _ => "UTC",
     }
 }
@@ -1571,6 +1937,49 @@ mod tests {
 
     fn entry(line: &str) -> ProxyEntry {
         parse_one(line, &ProxyKind::Socks5).expect("parses")
+    }
+
+    #[test]
+    fn hispanic_america_speaks_es_419_and_no_spanish_country_falls_to_english() {
+        // #214: a Peruvian IP came out en-US.
+        for cc in ["MX", "AR", "CO", "CL", "PE", "VE", "EC", "BO", "PY", "UY", "CR", "PA", "DO", "GT", "HN",
+                   "SV", "NI", "PR", "CU", "pe"] {
+            assert_eq!(country_to_locale(cc), "es-419", "{cc}");
+        }
+        assert_eq!(country_to_locale("ES"), "es-ES");
+        assert_eq!(country_to_locale("US"), "en-US");
+        assert_eq!(country_to_locale("ZZ"), "en-US");
+        for (cc, want) in [("EE", "et-EE"), ("LV", "lv-LV"), ("LT", "lt"), ("CY", "el-GR"), ("MD", "ro-RO"),
+                           ("AO", "pt-PT"), ("IR", "fa"), ("JO", "ar"), ("LI", "de-DE"),
+                           ("SA", "ar"), ("AE", "ar"), ("EG", "ar")] {
+            assert_eq!(country_to_locale(cc), want, "{cc}");
+        }
+    }
+
+    #[test]
+    fn every_country_with_its_own_language_has_its_own_zone() {
+        // A provider without a timezone used to start such a profile on UTC.
+        for a in b'A'..=b'Z' {
+            for b in b'A'..=b'Z' {
+                let cc = String::from_utf8(vec![a, b]).unwrap();
+                if country_to_locale(&cc) != "en-US" || cc == "US" {
+                    assert_ne!(country_to_timezone(&cc), "UTC", "{cc}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn every_auto_language_is_one_chrome_has_a_list_for() {
+        // Each entry leads its own list, and that list repeats no language.
+        for cc in ["US", "GB", "CA", "DE", "AT", "FR", "ES", "MX", "PE", "BR", "AO", "RU", "BY", "NO", "LT",
+                   "SA", "JO", "IR", "MY", "PH", "VN", "CN", "HK", "JP"] {
+            let tag = country_to_locale(cc);
+            let list = crate::chrome_languages::chrome_languages(tag);
+            assert_eq!(list[0], tag, "{cc}");
+            let set: std::collections::HashSet<&String> = list.iter().collect();
+            assert_eq!(set.len(), list.len(), "{cc}: {list:?}");
+        }
     }
 
     #[test]
@@ -1792,5 +2201,247 @@ mod tests {
         let g = parse_any_geo(" 9.9.9.9\n", "custom").unwrap();
         assert_eq!((g.ip.as_str(), g.country_code.as_str()), ("9.9.9.9", ""));
         assert!(parse_any_geo("<html>blocked</html>", "custom").is_err());
+    }
+
+    // #179: STUN servers the fake relay answers for, never contacted (documentation ranges).
+    const STUN4: &str = "192.0.2.1:3478";
+    const STUN6: &str = "[2001:db8::1]:3478";
+
+    /// How the fake relay below behaves: per family, how long its answer takes (None: silent).
+    #[derive(Clone, Copy, Default)]
+    struct Fake {
+        v4: Option<u64>,
+        v6: Option<u64>,
+        /// Its own wrapper: RSV and FRAG set, the source as a v4-mapped ATYP 4, bytes behind (#226).
+        odd: bool,
+        /// A bare STUN answer, no SOCKS5 header at all.
+        bare: bool,
+        /// An IPv6 datagram tears the association down: nothing is relayed after it (#226).
+        v6_kills: bool,
+    }
+
+    /// A SOCKS5 proxy on loopback. Its relay sits at an IPv4 address whatever it
+    /// carries, answers STUN itself, and with no family at all sends back junk.
+    async fn fake_relay(f: Fake) -> ProxyEntry {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let tcp = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let relay = std::sync::Arc::new(tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap());
+        let mut e = entry("127.0.0.1:1");
+        e.port = tcp.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let (mut ctl, _) = tcp.accept().await.unwrap();
+            let mut greet = [0u8; 3];
+            ctl.read_exact(&mut greet).await.unwrap();
+            ctl.write_all(&[0x05, 0x00]).await.unwrap();
+            let mut ask = [0u8; 10];
+            ctl.read_exact(&mut ask).await.unwrap();
+            assert_eq!(ask[1], 0x03, "UDP_ASSOCIATE");
+            let mut rep = vec![0x05, 0x00, 0x00, 0x01, 127, 0, 0, 1];
+            rep.extend_from_slice(&relay.local_addr().unwrap().port().to_be_bytes());
+            ctl.write_all(&rep).await.unwrap();
+            let dead = std::sync::Arc::new(AtomicBool::new(false));
+            let mut buf = [0u8; 1500];
+            loop {
+                let (n, from) = relay.recv_from(&mut buf).await.unwrap();
+                let d = buf[..n].to_vec();
+                let (head, carried) = match d[3] {
+                    0x01 => {
+                        let want: SocketAddr = STUN4.parse().unwrap();
+                        assert_eq!(socks5_udp_stun(want, &[0; 12])[..10], d[..10], "IPv4 by address");
+                        (10, f.v4)
+                    }
+                    0x04 => {
+                        let want: SocketAddr = STUN6.parse().unwrap();
+                        assert_eq!(socks5_udp_stun(want, &[0; 12])[..22], d[..22], "IPv6 by address");
+                        if f.v6_kills {
+                            dead.store(true, Ordering::SeqCst);
+                        }
+                        (22, f.v6)
+                    }
+                    other => panic!("ATYP {other:#x}"),
+                };
+                let stun = &d[head..];
+                assert_eq!(stun.len(), 20, "a bare Binding Request");
+                assert_eq!(stun[..2], [0x00, 0x01], "a Binding Request");
+                let junk = f.v4.is_none() && f.v6.is_none();
+                let Some(delay) = carried.or(junk.then_some(0)) else { continue };
+                let mut answer = vec![0x01, 0x01, 0x00, 0x0c, 0x21, 0x12, 0xA4, 0x42];
+                answer.extend_from_slice(if junk { &[0u8; 12][..] } else { &stun[8..20] });
+                answer.extend_from_slice(&[0x00, 0x20, 0x00, 0x08, 0x00, 0x01, 0x2f, 0x84, 0xe1, 0x12, 0xa6, 0x43]);
+                let out = if f.bare {
+                    answer
+                } else if f.odd {
+                    let mut out = vec![0x12, 0x34, 0x01, 0x04];
+                    out.extend_from_slice(&"::ffff:192.0.2.1".parse::<std::net::Ipv6Addr>().unwrap().octets());
+                    out.extend_from_slice(&3478u16.to_be_bytes());
+                    out.extend_from_slice(&answer);
+                    out.extend_from_slice(&[0xee; 5]);
+                    out
+                } else {
+                    [&d[..head], &answer[..]].concat()
+                };
+                let (relay, dead) = (relay.clone(), dead.clone());
+                tokio::spawn(async move {
+                    tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
+                    if !dead.load(Ordering::SeqCst) {
+                        let _ = relay.send_to(&out, from).await;
+                    }
+                });
+            }
+        });
+        e
+    }
+
+    fn stun_at(addr: &'static str) -> impl std::future::Future<Output = Result<SocketAddr>> {
+        async move { Ok(addr.parse()?) }
+    }
+
+    async fn probe_fake(e: &ProxyEntry, all: bool) -> Result<UdpReach> {
+        let deadline = tokio::time::Instant::now() + TEST_DEADLINE;
+        probe_udp_inner(e, stun_at(STUN4), stun_at(STUN6), all, deadline).await
+    }
+
+    #[tokio::test]
+    async fn an_ipv4_only_relay_keeps_quic_and_webrtc() {
+        let r = probe_fake(&fake_relay(Fake { v4: Some(0), ..Fake::default() }).await, true).await.expect("IPv4 came back");
+        assert_eq!(r.families(), ["ipv4"]);
+        assert!(r.quic() && r.webrtc());
+    }
+
+    /// #179: the relay's own address is IPv4, and only IPv6 destinations get through it.
+    #[tokio::test]
+    async fn an_ipv6_only_relay_is_udp_for_quic_and_tcp_for_webrtc() {
+        let v6_only = Fake { v6: Some(0), ..Fake::default() };
+        let r = probe_fake(&fake_relay(v6_only).await, true).await.expect("IPv6 came back");
+        assert_eq!(r.families(), ["ipv6"]);
+        assert!(r.v4_ms.is_none() && r.ms() == r.v6_ms);
+        assert!(r.v6_ms.unwrap() < 1500, "IPv6's own round trip, not IPv4's wait: {r:?}");
+        assert!(r.quic(), "QUIC sends names and falls back to TCP");
+        assert!(!r.webrtc(), "WebRTC peers are IPv4");
+        // At launch too, where the probe asks IPv6 once IPv4 stayed silent.
+        let r = probe_fake(&fake_relay(v6_only).await, false).await.unwrap();
+        assert_eq!(r.families(), ["ipv6"]);
+    }
+
+    /// Junk came back for every request: the old probe took any 20 bytes as UDP.
+    #[tokio::test]
+    async fn a_relay_that_carries_neither_family_is_no_udp() {
+        let err = probe_fake(&fake_relay(Fake::default()).await, true).await.expect_err("no STUN answer");
+        assert!(err.to_string().contains("not as an answer"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn a_dual_stack_relay_reports_both() {
+        let both = Fake { v4: Some(0), v6: Some(0), ..Fake::default() };
+        let r = probe_fake(&fake_relay(both).await, true).await.unwrap();
+        assert_eq!(r.families(), ["ipv4", "ipv6"]);
+        let r = probe_fake(&fake_relay(both).await, false).await.unwrap();
+        assert!(r.v4_ms.is_some() && r.webrtc());
+    }
+
+    /// #226: answers in a wrapper of the relay's own making, or in none, are still answers.
+    #[tokio::test]
+    async fn an_answer_in_an_odd_wrapper_counts() {
+        let odd = Fake { v4: Some(0), v6: Some(0), odd: true, ..Fake::default() };
+        assert_eq!(probe_fake(&fake_relay(odd).await, true).await.unwrap().families(), ["ipv4", "ipv6"]);
+        let bare = Fake { v4: Some(0), bare: true, ..Fake::default() };
+        assert!(probe_fake(&fake_relay(bare).await, false).await.unwrap().webrtc());
+    }
+
+    /// #226: a relay that drops the association over an IPv6 datagram lost the IPv4
+    /// answer still on its way when both went out together.
+    #[tokio::test]
+    async fn ipv6_is_asked_only_once_ipv4_is_decided() {
+        let fragile = Fake { v4: Some(150), v6: Some(0), v6_kills: true, ..Fake::default() };
+        let r = probe_fake(&fake_relay(fragile).await, true).await.expect("IPv4 came back");
+        assert_eq!(r.families(), ["ipv4"]);
+        let r = probe_fake(&fake_relay(fragile).await, false).await.unwrap();
+        assert!(r.webrtc());
+    }
+
+    /// #226: IPv4 that takes 1–2 s is waited for as in 2.1.6, however fast IPv6 is.
+    #[tokio::test]
+    async fn a_slow_ipv4_answer_is_waited_for() {
+        let slow = Fake { v4: Some(1800), v6: Some(50), ..Fake::default() };
+        let r = probe_fake(&fake_relay(slow).await, false).await.expect("IPv4 came back");
+        assert!(r.webrtc() && r.v4_ms.unwrap() >= 1800, "{r:?}");
+        let r = probe_fake(&fake_relay(slow).await, true).await.unwrap();
+        assert_eq!(r.families(), ["ipv4", "ipv6"]);
+        let r = probe_fake(&fake_relay(Fake { v4: Some(1000), ..Fake::default() }).await, true).await.unwrap();
+        assert_eq!(r.families(), ["ipv4"]);
+    }
+
+    /// #226: a lookup that never answers AAAA holds up neither IPv4 nor the probe past its window.
+    #[tokio::test]
+    async fn a_resolver_silent_on_aaaa_holds_nothing_up() {
+        let v4_only = Fake { v4: Some(0), ..Fake::default() };
+        let deadline = tokio::time::Instant::now() + TEST_DEADLINE;
+        let started = std::time::Instant::now();
+        let r = probe_udp_inner(&fake_relay(v4_only).await, stun_at(STUN4), std::future::pending(), false, deadline).await.unwrap();
+        assert!(r.webrtc() && started.elapsed() < std::time::Duration::from_secs(1), "{:?}", started.elapsed());
+        let started = std::time::Instant::now();
+        let r = probe_udp_inner(&fake_relay(v4_only).await, stun_at(STUN4), std::future::pending(), true, deadline).await.unwrap();
+        assert_eq!(r.families(), ["ipv4"]);
+        assert!(started.elapsed() < STUN_LOOKUP_CAP + std::time::Duration::from_secs(1), "{:?}", started.elapsed());
+        // The lookup itself gives up at its cap, and the probe then asks the literal.
+        assert_eq!(within(std::time::Duration::from_millis(50), std::future::pending::<Option<u8>>()).await, None);
+        assert_eq!(within(std::time::Duration::from_millis(50), async { Some(1) }).await, Some(1));
+    }
+
+    #[tokio::test]
+    #[ignore = "needs SHARDX_TEST_SOCKS5_PROXY=host:port:user:pass"]
+    async fn a_live_socks5_relay_answers_stun() {
+        let _root = crate::store::test_root("socks5_udp_live");
+        let spec = std::env::var("SHARDX_TEST_SOCKS5_PROXY").unwrap();
+        let p: Vec<&str> = spec.splitn(4, ':').collect();
+        let mut e = entry(&format!("{}:{}:{}:{}", p[0], p[1], p.get(2).unwrap_or(&""), p.get(3).unwrap_or(&"")));
+        e.port = p[1].parse().unwrap();
+        for all in [true, false] {
+            let started = std::time::Instant::now();
+            let r = probe_udp_reach(&e, all).await.unwrap();
+            eprintln!("live SOCKS5 UDP (all={all}): {:?} ms, {:?}, {:?} in all", r.ms(), r.families(), started.elapsed());
+            assert!(r.quic());
+        }
+    }
+
+    /// History written before #179 has no families; its UDP was IPv4.
+    #[test]
+    fn an_old_test_result_still_loads_as_ipv4() {
+        let old = r#"{"first_seen":"@1","last_seen":"@2","ip":"1.2.3.4","country_code":"DE","country":"Germany",
+            "region":"","city":"","isp":"","timezone":"Europe/Berlin","latitude":0.0,"longitude":0.0,
+            "tcp_ms":40,"udp_ms":90,"udp_error":null,"provider":"x"}"#;
+        let store: HistoryStore =
+            serde_json::from_str(&format!(r#"{{"by_proxy":{{"p1":[{old}]}}}}"#)).expect("old history loads");
+        let s = store.by_proxy["p1"][0].clone();
+        assert!(s.udp_families.is_empty());
+        assert!(s.udp_reach().webrtc() && s.udp_reach().quic());
+        let v6 = TestSnapshot { udp_families: vec!["ipv6".into()], ..s.clone() };
+        assert!(v6.udp_reach().quic() && !v6.udp_reach().webrtc());
+        let none = TestSnapshot { udp_ms: None, ..s };
+        assert!(!none.udp_reach().quic() && !none.udp_reach().webrtc());
+    }
+
+    #[test]
+    fn only_a_stun_success_for_our_request_counts() {
+        let txid = [7u8; 12];
+        let mut ok = vec![0, 0, 0, 0x03, 4, b'h', b'o', b's', b't', 0x0d, 0x96];
+        ok.extend_from_slice(&[0x01, 0x01, 0x00, 0x00, 0x21, 0x12, 0xA4, 0x42]);
+        ok.extend_from_slice(&txid);
+        assert!(stun_success(&ok, &txid), "a relay may name the source by domain");
+        assert!(!stun_success(&ok, &[8u8; 12]), "another request's answer");
+        // #226: the relay's own header bytes do not matter, only our answer inside.
+        let mut odd = ok.clone();
+        odd[..4].copy_from_slice(&[0xff, 0xff, 0x01, 0x09]);
+        assert!(stun_success(&odd, &txid), "RSV, FRAG and ATYP of the relay's own");
+        assert!(stun_success(&ok[11..], &txid), "no header at all");
+        let mut err = ok.clone();
+        err[11] = 0x01;
+        err[12] = 0x11;
+        assert!(!stun_success(&err, &txid), "a Binding Error");
+        let mut echo = ok.clone();
+        echo[11..13].copy_from_slice(&[0x00, 0x01]);
+        assert!(!stun_success(&echo, &txid), "our own request sent back");
+        assert!(!stun_success(&ok[..ok.len() - 1], &txid), "cut short");
     }
 }

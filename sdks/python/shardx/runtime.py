@@ -13,6 +13,7 @@ import re
 import secrets
 import shutil
 import socket
+import stat
 import subprocess
 import sys
 import tarfile
@@ -26,9 +27,9 @@ from typing import Callable, Optional
 import httpx
 
 PUB_BASE = "https://pub-e57a7c60f6934eb09a6600bf2fc59cdc.r2.dev"
-CHROMIUM_VERSION = "158.0.8127.36"
+CHROMIUM_VERSION = "159.0.8154.58"
 # This SDK's own version, compared against the manifest's `min_sdk_version`.
-SDK_VERSION = "2.1.7"
+SDK_VERSION = "2.1.9"
 # Version manifest (GitHub raw) — one tiny GET tells us every archive's current
 # etag, so we never poll R2/S3 (no per-archive HEAD). Updated archives are then
 # pulled from PUB_BASE only when their etag changed.
@@ -183,7 +184,8 @@ def apply_chrome_brand(config: dict) -> None:
 def adopt_library_fields(config: dict, fingerprints_dir: Path) -> None:
     """Copy into a saved profile what its library template gained after it was
     frozen: fonts, fonts_local and webgpu.features where the profile has none,
-    and the adapter's subgroup sizes for the same claimed GPU (the template's win). The template is
+    the WebGPU features the template gained and the adapter's subgroup sizes
+    for the same claimed GPU (the template's win). The template is
     found by `_meta.gpu_preset_id`, else by `name`; a profile with no template
     is left as it is. Mutates `config` in place. SDK equivalent of the
     launcher's `adopt_value`."""
@@ -214,14 +216,47 @@ def adopt_library_fields(config: dict, fingerprints_dir: Path) -> None:
     if not isinstance(w, dict) or not isinstance(sw, dict):
         return
     if "features" not in w and "features" in sw:
-        w["features"] = sw["features"]
+        f = sw["features"]
+        win10 = _claims_windows10(config)
+        w["features"] = [x for x in f if not (win10 and x in _WINDOWS11_WEBGPU_FEATURES)] if isinstance(f, list) else f
+    same_gpu = all(k in w and w[k] == sw.get(k) for k in ("vendor", "architecture"))
+    if same_gpu:
+        _adopt_webgpu_features(config, w, sw)
     # The template's subgroup sizes win for the same claimed GPU, over a stored None or a
     # pre-157 capture (D3D12 max was 128 then); a None in the template changes nothing.
-    same_gpu = all(k in w and w[k] == sw.get(k) for k in ("vendor", "architecture"))
     for k in ("subgroupMinSize", "subgroupMaxSize"):
         v = sw.get(k)
         if same_gpu and isinstance(v, int) and not isinstance(v, bool):
             w[k] = v
+
+
+# Same as randomize.WINDOWS11_WEBGPU_FEATURES: Chrome on Windows 10 reports none
+# of these (#229). Kept here too because this module loads on its own.
+_WINDOWS11_WEBGPU_FEATURES = ("subgroup-size-control", "texture-compression-unaligned", "atomic-vec2u-min-max")
+
+
+def _claims_windows10(config: dict) -> bool:
+    """Same as randomize.claims_windows10: a Windows version that reads as 10;
+    an unreadable one counts as 11, as in the engine."""
+    nav = config.get("navigator") if isinstance(config.get("navigator"), dict) else {}
+    ch = config.get("client_hints") if isinstance(config.get("client_hints"), dict) else {}
+    v = next((x for x in (ch.get("platform_version"), nav.get("platform_version")) if isinstance(x, str) and x), "")
+    head = v.split(".")[0]
+    return nav.get("platform") == "Windows" and bool(re.fullmatch(r"\d+", head, re.ASCII)) and int(head) < 13
+
+
+def _adopt_webgpu_features(config: dict, w: dict, sw: dict) -> None:
+    """WebGPU features the template gained for the same GPU (#229: Chrome 158
+    reports subgroup-size-control and texture-compression-unaligned): added at
+    the end, never removed; a Windows 10 claim does not take Windows 11's. An
+    empty list means "the host's own" and stays."""
+    have, want = w.get("features"), sw.get("features")
+    if not isinstance(have, list) or not have or not isinstance(want, list):
+        return
+    win10 = _claims_windows10(config)
+    for f in want:
+        if isinstance(f, str) and f not in have and not (win10 and f in _WINDOWS11_WEBGPU_FEATURES):
+            have.append(f)
 
 
 def _is_desktop_battery(b) -> bool:
@@ -512,6 +547,11 @@ class Runtime:
     @property
     def binary_path(self) -> Path:
         return self.root.joinpath(*self._spec.binary_subpath)
+
+    @property
+    def proxy_tls_sticky_path(self) -> Path:
+        """proxy_tls_sticky.json: the floor of the irreversible switch of the proxy TLS check."""
+        return self.root / "proxy_tls_sticky.json"
 
     @property
     def widevine_cache_dir(self) -> Path:
@@ -1292,6 +1332,112 @@ def _pid_alive(pid) -> bool:
         return True
     except OSError:
         return False
+
+
+# ---- a profile's folder (#176) ----
+# Read and removed the same way by the three SDKs and the launcher.
+
+# How long a profile is waited for after its browser is asked to close: its last
+# processes ending, an antivirus reading a file Windows will not delete meanwhile.
+PROFILE_RELEASE_WAIT = 10.0
+
+
+def profile_in_use(udd) -> bool:
+    """A browser holds `udd`, read as Chromium reads its lock: Windows keeps `lockfile` open
+    for reading only; elsewhere `SingletonLock` links to "<host>-<pid>" of a live process here."""
+    if sys.platform == "win32":
+        return _lockfile_held(os.path.join(udd, "lockfile"))
+    try:
+        target = os.readlink(os.path.join(udd, "SingletonLock"))
+    except OSError:
+        return False
+    host, _, pid = target.rpartition("-")
+    # A lock another computer wrote names a pid that is not ours to look at.
+    if not host or not pid.isdigit() or host != socket.gethostname():
+        return False
+    return _pid_alive(int(pid))
+
+
+def _lockfile_held(path: str) -> bool:
+    """An open that shares nothing fails with a sharing violation (32) while Chromium has it."""
+    if not os.path.lexists(path):
+        return False
+    import ctypes
+    from ctypes import wintypes
+    k = ctypes.WinDLL("kernel32", use_last_error=True)
+    k.CreateFileW.restype = wintypes.HANDLE
+    k.CreateFileW.argtypes = (wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID,
+                              wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE)
+    k.CloseHandle.argtypes = (wintypes.HANDLE,)
+    h = k.CreateFileW(path, 0x80000000, 0, None, 3, 0, None)  # GENERIC_READ, no sharing, OPEN_EXISTING
+    if h is None or h == ctypes.c_void_p(-1).value:
+        return ctypes.get_last_error() == 32
+    k.CloseHandle(h)
+    return False
+
+
+def wait_profile_released(udd, wait: float) -> bool:
+    """True once no browser holds `udd`; False if one still does after `wait` seconds."""
+    deadline = time.monotonic() + wait
+    pause = 0.05
+    while profile_in_use(udd):
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(pause)
+        pause = min(pause * 2, 0.5)
+    return True
+
+
+def _not_empty(e: OSError) -> bool:
+    """A folder still listing a file that goes once its last holder closes it (Windows 145)."""
+    return e.errno == errno.ENOTEMPTY or getattr(e, "winerror", None) == 145
+
+
+def _rmtree_writable(path) -> None:
+    """shutil.rmtree that also takes what Windows marks read-only; any other failure raises."""
+    def again(func, p, exc):
+        e = exc if isinstance(exc, BaseException) else exc[1]
+        if isinstance(e, FileNotFoundError):
+            return
+        if sys.platform == "win32" and isinstance(e, PermissionError) and func in (os.unlink, os.rmdir) \
+                and os.path.lexists(p) and not os.access(p, os.W_OK):
+            os.chmod(p, stat.S_IWRITE)
+            func(p)
+            return
+        raise e
+    if sys.version_info >= (3, 12):
+        shutil.rmtree(path, onexc=again)
+    else:
+        shutil.rmtree(path, onerror=again)
+
+
+def remove_profile_dir(d, wait: float = PROFILE_RELEASE_WAIT, rmtree=_rmtree_writable) -> None:
+    """Removes a profile's folder for good, or raises: a browser still closing on it
+    and files Windows holds a moment longer are waited out, never skipped."""
+    d = Path(d)
+    if not wait_profile_released(d, wait):
+        raise RuntimeError(f"the profile at {d} is open in a running browser; stop its session first")
+    deadline = time.monotonic() + wait
+    pause = 0.1
+    while True:
+        err: Optional[OSError] = None
+        try:
+            rmtree(d)
+        except FileNotFoundError:
+            pass
+        except OSError as e:
+            if not (_transient(e) or _not_empty(e)):
+                raise RuntimeError(f"could not delete the profile at {d}: {e}") from e
+            err = e
+        if not os.path.lexists(d):
+            return
+        if time.monotonic() >= deadline:
+            raise RuntimeError(
+                f"could not delete the profile at {d}: {err or 'it is still there'}; "
+                "close what uses it and try again"
+            ) from err
+        time.sleep(pause)
+        pause = min(pause * 2, 1.0)
 
 
 class _InstallLock:

@@ -590,7 +590,16 @@ pub(crate) async fn ensure_profile_cdp_opts(profile_id: &str, start_minimized: b
     let outcome = if start_minimized {
         crate::launch::launch_profile_minimized(profile_id, true, b.port, &b.token).await?
     } else {
-        crate::launch::launch_profile_unlocked(profile_id, true, false, b.port, &b.token, None).await?
+        crate::launch::launch_profile_unlocked(
+            profile_id,
+            true,
+            crate::launch::Look::default(),
+            b.port,
+            &b.token,
+            None,
+            crate::launch::ProxyTls::Unattended,
+        )
+        .await?
     };
     if start_minimized && outcome.pid > 0 {
         crate::process::minimize_windows(outcome.pid);
