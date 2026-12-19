@@ -129,7 +129,7 @@ export function TrendChart({ history }: { history: ProfileStatsSnapshot[] }) {
                     x={padLeft - 8}
                     y={y + 4}
                     textAnchor="end"
-                    className="fill-text-soft-400 text-[10px] tabular-nums"
+                    className="fill-text-soft-400 text-micro font-normal tabular-nums"
                   >
                     {formatCompactNum(val)}
                   </text>
@@ -172,7 +172,7 @@ export function TrendChart({ history }: { history: ProfileStatsSnapshot[] }) {
                       x={c.x}
                       y={Math.max(12, c.y - 9)}
                       textAnchor="middle"
-                      className="fill-text-strong-950 text-[10px] font-semibold tabular-nums"
+                      className="fill-text-strong-950 text-micro font-semibold tabular-nums"
                     >
                       {formatCompactNum(c.value)}
                     </text>
@@ -182,7 +182,7 @@ export function TrendChart({ history }: { history: ProfileStatsSnapshot[] }) {
                       x={c.x}
                       y={height - 8}
                       textAnchor="middle"
-                      className="fill-text-soft-400 text-[10px] tabular-nums"
+                      className="fill-text-soft-400 text-micro font-normal tabular-nums"
                     >
                       {c.shortDate}
                     </text>

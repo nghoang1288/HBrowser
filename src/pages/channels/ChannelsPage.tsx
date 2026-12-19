@@ -36,13 +36,6 @@ import {
   type ProfileMeta,
 } from "../../entities/profile";
 import { ACCENT_HEX, LABEL_COLORS } from "../../shared/constants";
-
-function dotColorOf(name: string, color: string | null): string {
-  if (color) return color;
-  let h = 0;
-  for (const ch of name) h = (h * 31 + ch.codePointAt(0)!) >>> 0;
-  return ACCENT_HEX[LABEL_COLORS[h % LABEL_COLORS.length].id];
-}
 import { useNav } from "../../shared/model/navigation";
 import { useUnsaved } from "../../shared/model/unsaved";
 import { toast } from "../../shared/model/toast";
@@ -52,6 +45,7 @@ import {
   BackIcon,
   ClockIcon,
   DeleteIcon,
+  ChevronRightIcon,
   ExternalLinkIcon,
   IdCardIcon,
   PlayIcon,
@@ -66,6 +60,13 @@ import {
   onChannelSyncProgress,
 } from "../warmup/api";
 import { TrendChart } from "./TrendChart";
+
+function dotColorOf(name: string, color: string | null): string {
+  if (color) return color;
+  let h = 0;
+  for (const ch of name) h = (h * 31 + ch.codePointAt(0)!) >>> 0;
+  return ACCENT_HEX[LABEL_COLORS[h % LABEL_COLORS.length].id];
+}
 
 type DetailTab = "accounts" | "metrics" | "notes";
 
@@ -408,7 +409,7 @@ function ChannelsOverview({ profiles }: { profiles: ProfileMeta[] }) {
 
           {filtered.length === 0 ? (
             <EmptyState
-              icon={<IdCardIcon className="size-6" />}
+              icon={<IdCardIcon className="size-[24px]" />}
               title="Không tìm thấy profile phù hợp"
               hint="Thử đổi từ khóa tìm kiếm hoặc chọn bộ lọc nền tảng Tất cả."
               action={
@@ -428,11 +429,11 @@ function ChannelsOverview({ profiles }: { profiles: ProfileMeta[] }) {
               <div className="overflow-x-auto">
                 <table className="w-full min-w-[860px] border-collapse text-left text-ui">
                   <thead>
-                    <tr className="border-b border-stroke-soft-200 bg-bg-weak-50 text-section-label text-text-soft-400">
+                    <tr className="whitespace-nowrap border-b border-stroke-soft-200 bg-bg-weak-50 text-section-label text-text-soft-400">
                       <th className="px-3.5 py-2.5 font-medium">Profile</th>
-                      <th className="px-3 py-2.5 font-medium">Email chính</th>
-                      <th className="px-3 py-2.5 font-medium">Facebook gốc</th>
-                      <th className="px-3 py-2.5 font-medium">Các kênh gắn kèm</th>
+                      <th className="px-3 py-2.5 font-medium">Email</th>
+                      <th className="px-3 py-2.5 font-medium">Facebook</th>
+                      <th className="px-3 py-2.5 font-medium">Kênh</th>
                       <th className="px-3 py-2.5 text-right font-medium">Followers</th>
                       <th className="px-3 py-2.5 text-right font-medium">Views</th>
                       <th className="px-3 py-2.5 text-right font-medium">Comments</th>
@@ -453,6 +454,10 @@ function ChannelsOverview({ profiles }: { profiles: ProfileMeta[] }) {
                         : [];
                       const isRun = Boolean(running[p.id]);
                       const deltaFlw = formatSignedDelta(stats.deltaFollowers);
+                      // A row with nothing to show gets one quiet line, not eight dashes.
+                      const hasDossier = !!info && (
+                        !!info.email.trim() || !!info.facebook_account.trim() || info.channels.length > 0 || stats.hasMetrics
+                      );
                       return (
                         <tr
                           key={p.id}
@@ -462,7 +467,7 @@ function ChannelsOverview({ profiles }: { profiles: ProfileMeta[] }) {
                             <div className="flex items-center gap-2">
                               <span
                                 aria-hidden="true"
-                                className="size-2.5 shrink-0 rounded-full"
+                                className="size-[10px] shrink-0 rounded-full"
                                 style={{ backgroundColor: dotColorOf(p.name, p.color) }}
                               />
                               <div className="min-w-0">
@@ -485,6 +490,21 @@ function ChannelsOverview({ profiles }: { profiles: ProfileMeta[] }) {
                               </div>
                             </div>
                           </td>
+                          {!hasDossier ? (
+                            <td colSpan={8} className="px-3 py-2.5 align-middle text-help text-text-soft-400">
+                              {locked ? (
+                                "Profile đã khóa: mở khóa để xem hồ sơ kênh."
+                              ) : (
+                                <span className="inline-flex items-center gap-2">
+                                  <span>Chưa gắn hồ sơ kênh.</span>
+                                  <Button mode="link" size="3xsmall" onClick={() => void openChannelProfile(p.id)}>
+                                    Thêm hồ sơ
+                                  </Button>
+                                </span>
+                              )}
+                            </td>
+                          ) : (
+                          <>
                           <td className="px-3 py-2.5 align-middle">
                             {locked ? (
                               <span className="text-help text-text-soft-400">Đã khóa</span>
@@ -525,7 +545,7 @@ function ChannelsOverview({ profiles }: { profiles: ProfileMeta[] }) {
                                     >
                                       <span
                                         className={cn(
-                                          "inline-flex max-w-[155px] items-center gap-1 rounded border px-1.5 py-0.5 text-[11px] leading-none",
+                                          "inline-flex max-w-[155px] items-center gap-1 rounded-chip-sm border px-1.5 py-0.5 text-micro",
                                           pm.badgeClass,
                                         )}
                                       >
@@ -566,6 +586,8 @@ function ChannelsOverview({ profiles }: { profiles: ProfileMeta[] }) {
                           <td className="px-3 py-2.5 align-middle text-help text-text-soft-400">
                             {info?.stats_updated_at ? formatDossierStamp(info.stats_updated_at) : "—"}
                           </td>
+                          </>
+                          )}
                           <td className="px-3.5 py-2.5 text-right align-middle">
                             <div className="inline-flex items-center gap-1">
                               <IconButton
@@ -597,7 +619,7 @@ function ChannelsOverview({ profiles }: { profiles: ProfileMeta[] }) {
                                 variant="neutral"
                                 mode="stroke"
                                 size="3xsmall"
-                                rightIcon={<ExternalLinkIcon className="size-3" />}
+                                rightIcon={<ChevronRightIcon className="size-3" />}
                                 onClick={() => void openChannelProfile(p.id)}
                               >
                                 Chi tiết
@@ -704,7 +726,7 @@ function ChannelDetail({
         <PageHeader title="Hồ sơ Kênh" />
         <PageBody>
           <EmptyState
-            icon={<IdCardIcon className="size-6" />}
+            icon={<IdCardIcon className="size-[24px]" />}
             title="Không tìm thấy profile"
             hint="Profile này có thể đã bị xóa hoặc chuyển sang Trash."
             action={{
@@ -767,23 +789,21 @@ function ChannelDetail({
             >
               Tất cả hồ sơ
             </Button>
-            <h1
-              data-page-title
-              tabIndex={-1}
-              className="m-0 flex min-w-0 items-center gap-2 truncate text-page-title text-text-strong-950 outline-hidden"
-            >
-              <span
-                aria-hidden="true"
-                className="size-2.5 shrink-0 rounded-full"
-                style={{ backgroundColor: dotColorOf(profile.name, profile.color) }}
-              />
-              <span className="truncate">{profile.name}</span>
+            {/* The switcher beside it shows the name: the heading stays for
+                screen readers and focus, without saying it twice on screen. */}
+            <h1 data-page-title tabIndex={-1} className="sr-only">
+              {profile.name}
             </h1>
           </div>
         }
         after={
           <div className="flex items-center gap-2">
-            <div className="w-[190px]">
+            <span
+              aria-hidden="true"
+              className="size-[10px] shrink-0 rounded-full"
+              style={{ backgroundColor: dotColorOf(profile.name, profile.color) }}
+            />
+            <div className="w-[220px]">
               <Select
                 size="xsmall"
                 aria-label="Chuyển nhanh profile"
@@ -1280,7 +1300,7 @@ function ChannelDetail({
                               <tr key={idx} className="border-b border-stroke-soft-200 last:border-b-0">
                                 <td className="py-2 pr-3">
                                   <div className="flex items-center gap-2">
-                                    <span className={cn("rounded border px-1.5 py-0.5 text-[10px] font-semibold", pm.badgeClass)}>
+                                    <span className={cn("rounded-chip-sm border px-1.5 py-0.5 text-micro font-semibold", pm.badgeClass)}>
                                       {pm.short}
                                     </span>
                                     <span className="font-medium text-text-strong-950">
@@ -1293,7 +1313,7 @@ function ChannelDetail({
                                 </td>
                                 <td className="px-3 py-2">
                                   {st ? (
-                                    <span className={cn("rounded-full px-2 py-0.5 text-[11px] font-medium", st.pillClass)}>
+                                    <span className={cn("rounded-full px-2 py-0.5 text-micro", st.pillClass)}>
                                       {st.label}
                                     </span>
                                   ) : (

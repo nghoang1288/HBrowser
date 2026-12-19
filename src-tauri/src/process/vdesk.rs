@@ -11,6 +11,7 @@ pub struct DesktopId {
 }
 
 impl DesktopId {
+    #[cfg_attr(not(windows), allow(dead_code))]
     fn is_zero(self) -> bool {
         self.d1 == 0 && self.d2 == 0 && self.d3 == 0 && self.d4 == [0; 8]
     }

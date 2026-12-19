@@ -328,6 +328,7 @@ pub(super) fn chrome_windows(pid: u32) -> Vec<usize> {
 }
 
 #[cfg(not(windows))]
+#[allow(dead_code)]
 pub(super) fn chrome_windows(_pid: u32) -> Vec<usize> {
     Vec::new()
 }

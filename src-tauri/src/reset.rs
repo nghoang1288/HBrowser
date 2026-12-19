@@ -73,6 +73,15 @@ const DATA_ENTRIES: &[&str] = &["user-data", "extensions", "trash", "profiles", 
 const RUNTIME_ENTRIES: &[&str] = &["profile-icons"];
 
 const CONFIG_NAME: &str = "shardx-launcher";
+/// The settings folder of a portable copy (`store::portable_root`), the
+/// other name a settings folder of this app may have.
+const PORTABLE_CONFIG_NAME: &str = crate::store::PORTABLE_DIR_NAME;
+
+/// Whether `dir` carries a name this app gives its settings folder.
+fn config_named(dir: &Path) -> bool {
+    dir.file_name()
+        .is_some_and(|n| n == OsStr::new(CONFIG_NAME) || n == OsStr::new(PORTABLE_CONFIG_NAME))
+}
 const CONFIG_MARKER: &str = "settings.json";
 const DATA_MARKER: &str = "profiles";
 
@@ -262,11 +271,11 @@ pub struct PlanView {
 }
 
 pub fn plan(l: &Layout) -> Result<Plan> {
-    if l.config.file_name() != Some(OsStr::new(CONFIG_NAME)) {
+    if !config_named(&l.config) {
         bail!("Nothing was moved: {} is not HBrowser’s settings folder.", l.config.display());
     }
     let config = safe_root(&l.config, l)?;
-    if config.file_name() != Some(OsStr::new(CONFIG_NAME)) || !is_file(&config, CONFIG_MARKER) {
+    if !config_named(&config) || !is_file(&config, CONFIG_MARKER) {
         bail!("Nothing was moved: {} doesn’t look like HBrowser’s settings folder.", config.display());
     }
     let home_spot = config.parent().context("the settings folder has no folder above it")?.to_path_buf();
@@ -301,7 +310,7 @@ pub fn plan(l: &Layout) -> Result<Plan> {
         .and_then(|r| safe_root(r, l).ok())
         .filter(|r| {
             r.file_name() == Some(OsStr::new("runtime"))
-                && r.parent().and_then(Path::file_name) == Some(OsStr::new(CONFIG_NAME))
+                && r.parent().is_some_and(config_named)
                 && (l.same_disk)(r, &home_spot)
         });
 
@@ -1604,6 +1613,26 @@ mod tests {
             shared: vec![fx.home.join("Documents")],
             same_disk,
         }
+    }
+
+    /// A portable copy keeps its settings in `portable-data` beside the exe:
+    /// Delete all data takes that folder as the app's, and still no other.
+    #[test]
+    fn a_portable_settings_folder_is_the_apps_own() {
+        let fx = install();
+        let portable = fx.home.join("Apps").join("HBrowser").join(crate::store::PORTABLE_DIR_NAME);
+        fs::create_dir_all(portable.parent().unwrap()).unwrap();
+        fs::rename(&fx.config, &portable).unwrap();
+        let l = Layout { config: portable.clone(), data: portable.clone(), runtime: Some(portable.join("runtime")), ..layout(&fx) };
+        let p = plan(&l).unwrap();
+        assert!(
+            p.steps.iter().any(|s| matches!(s, Step::Move { from, .. } if from.ends_with("settings.json"))),
+            "settings.json moves with the rest"
+        );
+        let other = fx.home.join("Apps").join("Something");
+        fs::rename(&portable, &other).unwrap();
+        let l = Layout { config: other.clone(), data: other, runtime: None, ..layout(&fx) };
+        assert!(plan(&l).is_err(), "a folder of another name is never taken for the app's");
     }
 
     /// As `app_reset` runs it, the tracker and the restart aside.

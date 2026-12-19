@@ -200,14 +200,14 @@ function cardOf(s: Signal, input: SignalInput, t: T, lang: Lang, hide: () => voi
         : null;
       const fix: CardAction = low && plan.orderId !== null
         ? { id: "topUp", label: t("overview.topUp"), run: () => topUp(plan) }
-        : { id: "open", label: t("overview.openProxyShard"), run: () => useNav.getState().setSection("proxyshard") };
+        : { id: "open", label: t("sidebar.navProxies"), run: () => useNav.getState().setSection("proxies") };
       return {
         kind: s.kind, label, pill: { color: "warning", text: pill }, what, why, usage,
         detail: usage ? `${usage.used}${usage.ends ? `, ${usage.ends}` : ""}` : "",
         fix,
         more: s.count === 0 ? null : s.count === 1 ? t("overview.usedByOne", { n: 1 }) : t("overview.usedByMany", { n: s.count }),
         // No profile here uses it: the plan's own page.
-        show: s.ids.length > 0 ? () => showOnly(label, s.ids) : () => useNav.getState().setSection("proxyshard"),
+        show: s.ids.length > 0 ? () => showOnly(label, s.ids) : () => useNav.getState().setSection("proxies"),
         hide, risk: false,
       };
     }

@@ -2424,6 +2424,8 @@
   "settings.apiHelp": "供脚本使用的本地 HTTP API，仅限 127.0.0.1。",
   "settings.apiLearnMore": "了解 API",
   "settings.apiPortLabel": "端口",
+  "settings.uiCdpHelp": "让本机工具连接已经打开的浏览器。开启期间，这台电脑上的任何程序都能控制该浏览器并读取它的 Cookie。",
+  "settings.uiCdpLabel": "在这里启动的配置开启调试端口",
   "settings.apiRegenerateBtn": "重新生成令牌",
   "settings.apiStatusLabel": "状态",
   "settings.apiStatusOff": "已关闭",

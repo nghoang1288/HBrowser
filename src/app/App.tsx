@@ -343,6 +343,11 @@ function Shell() {
   useEffect(() => {
     if (team && section === "trash" && !teamTrash && trashRead) void useNav.getState().setSection("profiles");
   }, [team, section, teamTrash, trashRead]);
+  // The ShardX shop page is not part of this build: an old link or a stored
+  // section that names it opens Profiles rather than an empty window.
+  useEffect(() => {
+    if (section === "proxyshard") void useNav.getState().setSection("profiles");
+  }, [section]);
   useAppKeys();
   // Quit (tray, Cmd+Q) asks about unsaved changes, then team/local running profiles.
   useQuitGuard(confirmQuit);

@@ -92,8 +92,9 @@ pub struct Settings {
     /// (see `ensure_secret`); rotating it invalidates issued tokens.
     #[serde(default)]
     pub api_secret: String,
-    /// Enable CDP debugging port even when launching profiles from the desktop UI.
-    /// Defaults to true in Portable Edition so Hvideo Publisher can attach immediately.
+    /// Open the CDP debugging port on profiles started from the desktop UI too,
+    /// so local skills / Hvideo Publisher can attach to a window already open.
+    /// On by default; can be turned off in Settings › API & MCP.
     #[serde(default = "default_true")]
     pub ui_enable_cdp: bool,
 }

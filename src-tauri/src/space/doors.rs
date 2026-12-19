@@ -160,6 +160,8 @@ const RULES: &[(&str, Need)] = &[
     // Past the trash in a team.
     ("profile_delete", DELETE_P),
     ("profile_set_pin", Nothing),
+    // The account notes live in this computer's own profile file (`t.here`).
+    ("profile_set_account_info", Off),
     ("folder_rename", ADMIN),
     ("folder_delete", FOLDER_DELETE),
     ("folder_list", SEE_P),

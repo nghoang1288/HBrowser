@@ -504,6 +504,7 @@ pub fn mode() -> Mode {
 
 /// Traffic.setProxy's URL under the setting: an `http://` proxy that passes the TLS check goes as `https://`.
 /// No one is asked here, so "ask" means TLS.
+#[cfg_attr(not(feature = "automation"), allow(dead_code))]
 pub async fn swap_url(raw: &str) -> String {
     let t = raw.trim();
     let Some(rest) = t.get(..7).filter(|s| s.eq_ignore_ascii_case("http://")).map(|_| &t[7..]) else {

@@ -541,6 +541,7 @@ pub async fn launch_profile_minimized(
 
 /// As `launch_profile`, but joins the browser to a synchronisation group:
 /// every profile launched under the same `sync_group` mirrors input.
+#[cfg_attr(not(feature = "automation"), allow(dead_code))]
 pub async fn launch_profile_synced(
     profile_id: &str,
     enable_cdp: bool,
@@ -1146,7 +1147,6 @@ async fn start_browser(bin: &Path, input: LaunchInput, opts: &LaunchOpts<'_>) ->
     cmd.stdout(Stdio::null()).stderr(Stdio::null());
     #[cfg(target_os = "windows")]
     {
-        use std::os::windows::process::CommandExt;
         // 0x08000000 = CREATE_NO_WINDOW — suppress the brief console flash
         // when a Tauri GUI app spawns the engine binary.
         cmd.creation_flags(0x08000000);
@@ -1155,10 +1155,16 @@ async fn start_browser(bin: &Path, input: LaunchInput, opts: &LaunchOpts<'_>) ->
     if let Some(s) = &remote {
         s.still_wanted()?;
     }
-    let target_desktop = tokio::task::spawn_blocking(crate::process::launcher_desktop)
-        .await
-        .ok()
-        .flatten();
+    // A headless browser has no window to place: no desktop is looked up, and
+    // no placement loop polls the window list for it.
+    let target_desktop = if opts.headless {
+        None
+    } else {
+        tokio::task::spawn_blocking(crate::process::launcher_desktop)
+            .await
+            .ok()
+            .flatten()
+    };
     // A profile kept on a server ends with the launcher where the OS allows;
     // its reaper (started when it was opened) closes it everywhere.
     let (child, tie) = match &remote {
@@ -1166,8 +1172,9 @@ async fn start_browser(bin: &Path, input: LaunchInput, opts: &LaunchOpts<'_>) ->
         None => (cmd.spawn().context("start the HBrowser engine")?, process::Tie::default()),
     };
     let pid = Tracker::shared().track(profile_id.clone(), child, udd.clone(), exit, ext_ids);
-    if pid > 0 && (target_desktop.is_some() || opts.start_minimized) {
+    if pid > 0 && !opts.headless && (target_desktop.is_some() || opts.start_minimized) {
         let minimize = opts.start_minimized;
+        let tracked_id = profile_id.clone();
         tauri::async_runtime::spawn(async move {
             let mut placed_since: Option<usize> = None;
             let mut total_moved: usize = 0;
@@ -1175,6 +1182,10 @@ async fn start_browser(bin: &Path, input: LaunchInput, opts: &LaunchOpts<'_>) ->
             let mut desktop_done = target_desktop.is_none();
 
             for i in 0..200usize {
+                // The browser closed (or the profile was started again): nothing left to place.
+                if Tracker::shared().pid_of(&tracked_id) != Some(pid) {
+                    break;
+                }
                 if !desktop_done {
                     if let Some(desk) = target_desktop {
                         if let Ok(summary) = tokio::task::spawn_blocking(move || {

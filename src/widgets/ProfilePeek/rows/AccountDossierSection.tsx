@@ -12,6 +12,7 @@ import {
 } from "@proxyshard/shardx-ui-kit";
 import {
   AddIcon,
+  ChevronRightIcon,
   DeleteIcon,
   ExternalLinkIcon,
   SaveIcon,
@@ -143,12 +144,13 @@ export function AccountDossierSection({ profile }: { profile: ProfileMeta }) {
           mode="ghost"
           size="3xsmall"
           className="-my-1"
+          leftIcon={hasAnyContent ? undefined : <AddIcon className="size-3" />}
           onClick={() => {
             setDraft(cloneAccountInfo(profile.account_info));
             setEditing(true);
           }}
         >
-          {hasAnyContent ? "Sửa nhanh" : "+ Thêm"}
+          {hasAnyContent ? "Sửa nhanh" : "Thêm"}
         </Button>
       )}
       <Button
@@ -156,7 +158,7 @@ export function AccountDossierSection({ profile }: { profile: ProfileMeta }) {
         mode="ghost"
         size="3xsmall"
         className="-my-1 -mr-1.5"
-        rightIcon={<ExternalLinkIcon className="size-3" />}
+        rightIcon={<ChevronRightIcon className="size-3" />}
         onClick={() => void openChannelProfile(profile.id)}
       >
         Chi tiết
@@ -221,7 +223,7 @@ export function AccountDossierSection({ profile }: { profile: ProfileMeta }) {
             {draft.channels.map((ch, idx) => (
               <div
                 key={idx}
-                className="flex flex-col gap-1.5 rounded-card border border-stroke-soft-200 bg-bg-weak-50 p-2"
+                className="flex flex-col gap-1.5 rounded-control border border-stroke-soft-200 bg-bg-weak-50 p-2"
               >
                 <div className="flex items-center gap-1.5">
                   <div className="w-[120px] shrink-0">
@@ -381,36 +383,10 @@ export function AccountDossierSection({ profile }: { profile: ProfileMeta }) {
           </div>
         </div>
       ) : !hasAnyContent ? (
-        <div className="flex flex-col gap-2 px-1">
-          <p className="m-0 text-help text-text-soft-400">
-            Chưa ghi chú email, FB hay kênh MXH cho profile này.
-          </p>
-          <div className="flex flex-wrap gap-1.5">
-            {canEdit && (
-              <Button
-                variant="neutral"
-                mode="stroke"
-                size="3xsmall"
-                leftIcon={<AddIcon className="size-3" />}
-                onClick={() => {
-                  setDraft(cloneAccountInfo(profile.account_info));
-                  setEditing(true);
-                }}
-              >
-                Thêm nhanh
-              </Button>
-            )}
-            <Button
-              variant="neutral"
-              mode="ghost"
-              size="3xsmall"
-              rightIcon={<ExternalLinkIcon className="size-3" />}
-              onClick={() => void openChannelProfile(profile.id)}
-            >
-              Mở Hồ sơ Kênh
-            </Button>
-          </div>
-        </div>
+        // One quiet line: Add and Details are in the section's header already.
+        <p className="m-0 px-1 text-help text-text-soft-400">
+          Chưa ghi chú email, FB hay kênh MXH cho profile này.
+        </p>
       ) : (
         <div className="flex flex-col gap-2.5">
           <div className="flex flex-col gap-[2px]">
@@ -477,12 +453,12 @@ export function AccountDossierSection({ profile }: { profile: ProfileMeta }) {
                 return (
                   <div
                     key={idx}
-                    className="flex flex-col gap-1 rounded-card border border-stroke-soft-200 bg-bg-weak-50 px-2.5 py-2"
+                    className="flex flex-col gap-1 rounded-control border border-stroke-soft-200 bg-bg-weak-50 px-2.5 py-2"
                   >
                     <div className="flex items-center gap-1.5">
                       <span
                         className={cn(
-                          "inline-flex shrink-0 items-center rounded border px-1.5 py-0.5 text-[10px] font-semibold leading-none",
+                          "inline-flex shrink-0 items-center rounded-chip-sm border px-1.5 py-0.5 text-micro font-semibold",
                           pm.badgeClass,
                         )}
                       >
@@ -494,7 +470,7 @@ export function AccountDossierSection({ profile }: { profile: ProfileMeta }) {
                         </span>
                       </Tooltip>
                       {st && (
-                        <span className={cn("shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-medium leading-none", st.pillClass)}>
+                        <span className={cn("shrink-0 rounded-full px-1.5 py-0.5 text-micro", st.pillClass)}>
                           {st.label}
                         </span>
                       )}
@@ -558,7 +534,7 @@ export function AccountDossierSection({ profile }: { profile: ProfileMeta }) {
                 <span>· {formatCompactNum(stats.totalPosts)} bài</span>
               </div>
               {info?.stats_updated_at && (
-                <span className="shrink-0 text-[11px] text-text-soft-400">
+                <span className="shrink-0 text-micro font-normal text-text-soft-400">
                   {formatDossierStamp(info.stats_updated_at)}
                 </span>
               )}

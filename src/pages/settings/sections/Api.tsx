@@ -18,6 +18,8 @@ import { holdSave } from "../useSettingsDraft";
 // role and a copyable target; the click opens the system browser.
 const API_DOCS = "https://docs.shardx.com/eng/shardx-launcher-api/binding-and-lifecycle?fallback=true";
 const LOOPBACK = "127.0.0.1";
+/** settings.rs `default_api_port`: what an unset port means. */
+const DEFAULT_API_PORT = 40326;
 
 export function ApiSection({ s, saved, setS, api, setApi, apiError, retryApi }: SettingsProps & {
   /** What is on disk: the restart note speaks of saved settings, not of the draft. */
@@ -32,7 +34,7 @@ export function ApiSection({ s, saved, setS, api, setApi, apiError, retryApi }: 
   // restart it, so a switch or port that differs takes effect after a
   // restart (O6; no Restart button without a relaunch command, ruling 7).
   const running = apiServerAtStart();
-  const restartNeeded = !!running && ((saved.api_enabled ?? true) !== running.enabled || (saved.api_port ?? 40325) !== running.port);
+  const restartNeeded = !!running && ((saved.api_enabled ?? true) !== running.enabled || (saved.api_port ?? DEFAULT_API_PORT) !== running.port);
   // Every script and MCP client on the old token stops working: ask first (WRITE-23).
   const regenToken = async () => {
     const yes = await confirmModal({
@@ -95,7 +97,7 @@ export function ApiSection({ s, saved, setS, api, setApi, apiError, retryApi }: 
               <NumField
                 aria-labelledby={labelId}
                 aria-describedby={helpId}
-                value={s.api_port ?? 40325}
+                value={s.api_port ?? DEFAULT_API_PORT}
                 min={1024}
                 max={65535}
                 onChange={(v) => setS({ ...s, api_port: v })}
@@ -105,6 +107,15 @@ export function ApiSection({ s, saved, setS, api, setApi, apiError, retryApi }: 
             </div>
           )}
           below={restart || undefined}
+        />
+        {/* On by default (settings.rs `ui_enable_cdp`) so local skills / Hvideo can attach to open browsers. */}
+        <SettingRow
+          id="ui-cdp"
+          title={t("settings.uiCdpLabel")}
+          help={t("settings.uiCdpHelp")}
+          control={({ labelId, helpId }) => (
+            <Switch aria-labelledby={labelId} aria-describedby={helpId} checked={s.ui_enable_cdp ?? true} onChange={(on) => setS({ ...s, ui_enable_cdp: on })} />
+          )}
         />
         {/* A refresh that failed says so, even while older details are shown (PC-129). */}
         {apiError && (

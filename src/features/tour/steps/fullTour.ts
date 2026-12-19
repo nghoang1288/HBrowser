@@ -34,7 +34,6 @@ export const fullTour: TourStep[] = [
   { id: "bookmarks", section: "bookmarks", target: "new-bookmark", title: "tour.full.bookmarks.title", body: "tour.full.bookmarks.body" },
   { id: "automation", section: "automation", target: "new-project", title: "tour.full.automation.title", body: "tour.full.automation.body" },
   { id: "editor", section: "automation", target: "editor-save-run", title: "tour.full.editor.title", body: "tour.full.editor.body", picture: "automationEditor" },
-  { id: "proxyshard", section: "proxyshard", target: "buy-traffic", title: "tour.full.proxyshard.title", body: "tour.full.proxyshard.body" },
   { id: "settings", section: "settings", settingsTab: "general", target: "settings-save", title: "tour.full.settings.title", body: "tour.full.settings.body" },
   { id: "help", section: "trash", target: "page-title", title: "tour.full.help.title", body: "tour.full.help.body" },
 ];

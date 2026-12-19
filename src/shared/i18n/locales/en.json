@@ -2424,6 +2424,8 @@
   "settings.apiHelp": "A local HTTP API for scripts, on 127.0.0.1 only.",
   "settings.apiLearnMore": "Learn more about the API",
   "settings.apiPortLabel": "Port",
+  "settings.uiCdpHelp": "Lets a local tool attach to a browser that is already open. While it is on, any program on this computer can control that browser and read its cookies.",
+  "settings.uiCdpLabel": "Debugging port for profiles you start here",
   "settings.apiRegenerateBtn": "Regenerate token",
   "settings.apiStatusLabel": "Status",
   "settings.apiStatusOff": "Off",

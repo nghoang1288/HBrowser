@@ -1510,20 +1510,19 @@ fn profile_set_pin(id: String, pinned: bool, epoch: Option<u64>) -> Result<(), S
 }
 
 #[tauri::command]
-fn profile_set_account_info(
+async fn profile_set_account_info(
     id: String,
     account_info: Option<space::profile::ProfileAccountInfo>,
     record_snapshot: Option<bool>,
     epoch: Option<u64>,
 ) -> Result<space::profile::ProfileMeta, String> {
     let t = ticket(epoch)?;
-    let meta = space::profile::set_account_info(
-        &t,
-        &id,
-        account_info,
-        record_snapshot.unwrap_or(false),
-        false,
-    )
+    let force_snapshot = record_snapshot.unwrap_or(false);
+    let meta = tokio::task::spawn_blocking(move || {
+        space::profile::set_account_info(&t, &id, account_info, force_snapshot, false)
+    })
+    .await
+    .map_err(|e| e.to_string())?
     .map_err(|e| e.to_string())?;
     notify_store_changed("profiles");
     Ok(meta)
@@ -1989,8 +1988,8 @@ fn launch_cancel(profile_id: String) {
 /// `proxy_tls`: the answer to the TLS question ("tls" | "plain"); none, a proxy that takes both is asked about.
 #[tauri::command]
 async fn launch(profile_id: String, password: Option<String>, proxy_tls: Option<String>) -> Result<u32, String> {
-    // Portable Edition: enable CDP on UI launches when `ui_enable_cdp` is true
-    // so Hvideo Publisher can attach directly without closing the browser window.
+    // UI launches open no debugging port unless Settings asks for one
+    // (`ui_enable_cdp`), so a local tool can attach to a window already open.
     if migrate::in_progress() {
         return Err("profiles are being moved — try again when that finishes".into());
     }
@@ -2201,11 +2200,14 @@ async fn sync_set_excluded(
     Ok(())
 }
 
-/// Disabled so background scraping and normal browsing never pop up the
-/// floating Fillable form overlay.
+/// Every profile whose current page has something the helper could fill.
 #[tauri::command]
 async fn helper_profiles() -> Result<Vec<String>, String> {
-    Ok(Vec::new())
+    let s = settings::load().map_err(|e| e.to_string())?;
+    if !s.helper_enabled {
+        return Ok(Vec::new());
+    }
+    Ok(bus().await?.helper_profiles(&s.helper_triggers))
 }
 
 /// What the helper found in one profile.
@@ -3013,8 +3015,21 @@ pub fn run() {
                             crate::quit(tauri::Manager::app_handle(window));
                         }
                     }
-                    tauri::WindowEvent::Focused(true) | tauri::WindowEvent::Moved(_) => {
-                        process::cache_launcher_desktop();
+                    tauri::WindowEvent::Focused(true) => process::cache_launcher_desktop(),
+                    // A drag sends a move on every frame: the desktop is noted at most
+                    // every 250 ms (a launch asks the window itself first anyway).
+                    tauri::WindowEvent::Moved(_) => {
+                        use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+                        static LAST_MS: AtomicU64 = AtomicU64::new(0);
+                        let now = std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .map_or(0, |d| d.as_millis() as u64);
+                        let last = LAST_MS.load(Relaxed);
+                        if now.saturating_sub(last) >= 250
+                            && LAST_MS.compare_exchange(last, now, Relaxed, Relaxed).is_ok()
+                        {
+                            process::cache_launcher_desktop();
+                        }
                     }
                     _ => {}
                 }

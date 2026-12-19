@@ -8,9 +8,51 @@ use anyhow::Result;
 use std::path::{Path, PathBuf};
 use std::sync::{OnceLock, RwLock};
 
+/// Name of the portable data folder (beside the exe, or at the workspace root in dev).
+pub const PORTABLE_DIR_NAME: &str = "portable-data";
+
 /// Portable data root: checks `SHARDBROWSER_PORTABLE_DIR`, then `<exe_dir>/portable-data`,
 /// or `<workspace_root>/portable-data` when running from `src-tauri/target/...` in dev mode.
+///
+/// Resolved once per run: `config_root`/`local_root` call this on nearly every
+/// read and write, and the lookup walks the exe's ancestors. A folder that
+/// cannot be written (an installed copy under `Program Files`, a read-only
+/// share) falls back to the OS's local data folder instead of failing every
+/// save afterwards.
+#[cfg_attr(test, allow(dead_code))]
 pub fn portable_root() -> Result<PathBuf> {
+    static ROOT: OnceLock<PathBuf> = OnceLock::new();
+    if let Some(p) = ROOT.get() {
+        return Ok(p.clone());
+    }
+    let resolved = resolve_portable_root()?;
+    Ok(ROOT.get_or_init(|| resolved).clone())
+}
+
+/// Whether `dir` exists (or can be made) and takes a new file.
+#[cfg_attr(test, allow(dead_code))]
+fn writable_dir(dir: &Path) -> bool {
+    if std::fs::create_dir_all(dir).is_err() {
+        return false;
+    }
+    let probe = dir.join(format!(".write-probe-{}", std::process::id()));
+    match std::fs::OpenOptions::new().write(true).create_new(true).open(&probe) {
+        Ok(_) => {
+            let _ = std::fs::remove_file(&probe);
+            true
+        }
+        // Left by a run that died between the two calls: still a writable folder.
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            let _ = std::fs::remove_file(&probe);
+            true
+        }
+        Err(_) => false,
+    }
+}
+
+#[cfg_attr(test, allow(dead_code))]
+fn resolve_portable_root() -> Result<PathBuf> {
+    // An explicit folder is the operator's choice: a failure to create it is reported, not hidden.
     if let Ok(env_dir) = std::env::var("SHARDBROWSER_PORTABLE_DIR") {
         let trimmed = env_dir.trim();
         if !trimmed.is_empty() {
@@ -21,24 +63,36 @@ pub fn portable_root() -> Result<PathBuf> {
     }
     if let Ok(exe) = std::env::current_exe() {
         if let Some(exe_dir) = exe.parent() {
-            let beside_exe = exe_dir.join("portable-data");
-            if beside_exe.exists() {
-                std::fs::create_dir_all(&beside_exe)?;
+            let beside_exe = exe_dir.join(PORTABLE_DIR_NAME);
+            if beside_exe.is_dir() && writable_dir(&beside_exe) {
                 return Ok(beside_exe);
             }
             // In dev builds (`target/debug/...` or `target/release/...`), resolve workspace root.
             for ancestor in exe_dir.ancestors() {
                 if ancestor.join("src-tauri").is_dir() && ancestor.join("package.json").is_file() {
-                    let ws_data = ancestor.join("portable-data");
-                    std::fs::create_dir_all(&ws_data)?;
-                    return Ok(ws_data);
+                    let ws_data = ancestor.join(PORTABLE_DIR_NAME);
+                    if writable_dir(&ws_data) {
+                        return Ok(ws_data);
+                    }
+                    break;
                 }
             }
-            std::fs::create_dir_all(&beside_exe)?;
-            return Ok(beside_exe);
+            if writable_dir(&beside_exe) {
+                return Ok(beside_exe);
+            }
+            eprintln!(
+                "[launcher] {} is not writable; keeping data in the OS local data folder instead",
+                beside_exe.display()
+            );
         }
     }
-    let cwd = std::env::current_dir()?.join("portable-data");
+    if let Some(local) = dirs::data_local_dir() {
+        let p = local.join("HBrowser").join(PORTABLE_DIR_NAME);
+        if writable_dir(&p) {
+            return Ok(p);
+        }
+    }
+    let cwd = std::env::current_dir()?.join(PORTABLE_DIR_NAME);
     std::fs::create_dir_all(&cwd)?;
     Ok(cwd)
 }
@@ -182,9 +236,26 @@ fn remove_dir_if_over(path: &Path, threshold_bytes: u64) -> u64 {
     }
 }
 
+/// Sites whose IndexedDB may be dropped when it grows past the limit: upload
+/// pages that park whole videos there and rebuild it on the next visit.
+const PRUNE_IDB_HOSTS: &[&str] = &["tiktok.com"];
+
+/// Whether an IndexedDB folder name (`https_www.tiktok.com_0.indexeddb.blob`)
+/// belongs to a host in `PRUNE_IDB_HOSTS` or one of its subdomains.
+fn idb_origin_prunable(dir_name: &str) -> bool {
+    let Some(origin) = dir_name.split(".indexeddb.").next() else { return false };
+    // `<scheme>_<host>_<port>`: the host is between the first and the last `_`.
+    let Some((_, rest)) = origin.split_once('_') else { return false };
+    let host = rest.rsplit_once('_').map_or(rest, |(h, _)| h).to_ascii_lowercase();
+    PRUNE_IDB_HOSTS
+        .iter()
+        .any(|h| host == *h || host.strip_suffix(h).is_some_and(|sub| sub.ends_with('.')))
+}
+
 /// Prune oversized media blobs (e.g. TikTok Studio upload IndexedDB caches),
 /// bloated Chromium caches, and crash dumps from a *closed* profile `udd`,
-/// while keeping Cookies, Local Storage, Session Storage, Preferences, and Extensions intact.
+/// while keeping Cookies, Local Storage, Session Storage, Preferences, Extensions
+/// and every other site's IndexedDB intact.
 pub fn prune_profile_bloat(udd: &Path) -> u64 {
     const MB: u64 = 1024 * 1024;
     if !udd.is_dir() || crate::reset::lock_is_live(udd) {
@@ -194,13 +265,16 @@ pub fn prune_profile_bloat(udd: &Path) -> u64 {
     let mut freed: u64 = 0;
 
     // 1. Oversized IndexedDB media blobs (>= 32 MB), e.g. TikTok upload video caches.
+    // Only for the sites listed in PRUNE_IDB_HOSTS: removing a database is
+    // removing that site's data, and some sites keep their sign-in there
+    // (WhatsApp Web, Telegram Web) or work offline from it.
     let idb_dir = udd.join("Default").join("IndexedDB");
     if let Ok(entries) = std::fs::read_dir(&idb_dir) {
         for e in entries.flatten() {
             let blob_dir = e.path();
             let name = e.file_name();
             let name_str = name.to_string_lossy();
-            if blob_dir.is_dir() && name_str.ends_with(".indexeddb.blob") {
+            if blob_dir.is_dir() && name_str.ends_with(".indexeddb.blob") && idb_origin_prunable(&name_str) {
                 let sz = dir_size_bytes(&blob_dir);
                 if sz >= 32 * MB && std::fs::remove_dir_all(&blob_dir).is_ok() {
                     freed = freed.saturating_add(sz);
@@ -433,5 +507,46 @@ mod cache_twin_tests {
     #[test]
     fn a_profile_elsewhere_keeps_its_cache_inside() {
         assert_eq!(browser_cache_twin(std::path::Path::new("/Volumes/Data/shardx/user-data/abc")), None);
+    }
+}
+
+#[cfg(test)]
+mod prune_tests {
+    use super::{idb_origin_prunable, prune_profile_bloat};
+
+    #[test]
+    fn only_listed_hosts_lose_their_indexeddb() {
+        assert!(idb_origin_prunable("https_www.tiktok.com_0.indexeddb.blob"));
+        assert!(idb_origin_prunable("https_tiktok.com_0.indexeddb.blob"));
+        assert!(idb_origin_prunable("https_studio.TikTok.com_443.indexeddb.leveldb"));
+        // Sign-ins and offline data of other sites stay.
+        assert!(!idb_origin_prunable("https_web.whatsapp.com_0.indexeddb.blob"));
+        assert!(!idb_origin_prunable("https_web.telegram.org_0.indexeddb.blob"));
+        // A look-alike host is not a subdomain.
+        assert!(!idb_origin_prunable("https_nottiktok.com_0.indexeddb.blob"));
+        assert!(!idb_origin_prunable("https_tiktok.com.evil.net_0.indexeddb.blob"));
+        assert!(!idb_origin_prunable("garbage"));
+    }
+
+    #[test]
+    fn a_large_other_site_database_is_kept() {
+        let dir = std::env::temp_dir().join(format!("hb-prune-{}", uuid::Uuid::new_v4().simple()));
+        let idb = dir.join("Default").join("IndexedDB");
+        let keep = idb.join("https_web.whatsapp.com_0.indexeddb.blob");
+        let drop = idb.join("https_www.tiktok.com_0.indexeddb.blob");
+        let drop_db = idb.join("https_www.tiktok.com_0.indexeddb.leveldb");
+        for d in [&keep, &drop, &drop_db] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        let big = vec![0u8; 33 * 1024 * 1024];
+        std::fs::write(keep.join("1"), &big).unwrap();
+        std::fs::write(drop.join("1"), &big).unwrap();
+        std::fs::write(drop_db.join("CURRENT"), b"x").unwrap();
+
+        let freed = prune_profile_bloat(&dir);
+        assert!(freed >= big.len() as u64, "the TikTok blob went: {freed}");
+        assert!(!drop.exists() && !drop_db.exists(), "the TikTok database went with its blobs");
+        assert!(keep.join("1").exists(), "another site's database stays");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

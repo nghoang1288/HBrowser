@@ -41,7 +41,7 @@ fn ms(t: std::time::SystemTime) -> u64 {
 
 static GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-async fn finish_tracked(profile_id: String, gen: u64, exit: ExitHook, elapsed_ms: u64) {
+async fn finish_tracked(profile_id: String, udd: &Path, gen: u64, exit: ExitHook, elapsed_ms: u64) {
     if let Ok(mut g) = Tracker::shared().inner.lock() {
         if g.get(&profile_id).is_some_and(|e| e.gen == gen) {
             g.remove(&profile_id);
@@ -50,11 +50,16 @@ async fn finish_tracked(profile_id: String, gen: u64, exit: ExitHook, elapsed_ms
     match exit {
         ExitHook::Remote(hand) => hand.closed().await,
         ExitHook::Synced(hand) => {
-            after_exit(&profile_id, &ExitHook::Local, elapsed_ms);
+            if after_exit(&profile_id, &ExitHook::Local, elapsed_ms) {
+                prune_closed(&profile_id, udd).await;
+            }
             hand.closed().await;
         }
         ExitHook::Sealed(open) => {
-            after_exit(&profile_id, &ExitHook::Local, elapsed_ms);
+            // Pruned before sealing, never beside it: the seal reads the same folder.
+            if after_exit(&profile_id, &ExitHook::Local, elapsed_ms) {
+                prune_closed(&profile_id, udd).await;
+            }
             let id = profile_id.clone();
             match tokio::task::spawn_blocking(move || open.seal()).await {
                 Ok(Ok(())) => {}
@@ -63,9 +68,30 @@ async fn finish_tracked(profile_id: String, gen: u64, exit: ExitHook, elapsed_ms
             }
         }
         local => {
-            after_exit(&profile_id, &local, elapsed_ms);
+            if after_exit(&profile_id, &local, elapsed_ms) && matches!(local, ExitHook::Local) {
+                prune_closed(&profile_id, udd).await;
+            }
         }
     }
+}
+
+/// Trims a closed profile's oversized caches (`store::prune_profile_bloat`) on a
+/// blocking thread: it walks the whole folder for sizes, which would otherwise
+/// hold an async worker for as long as the disk takes. `udd` is the folder the
+/// browser ran on: looked up again by id, it would be made where none was.
+async fn prune_closed(profile_id: &str, udd: &Path) {
+    let udd = udd.to_path_buf();
+    let id = profile_id.to_string();
+    let _ = tokio::task::spawn_blocking(move || {
+        let freed = crate::store::prune_profile_bloat(&udd);
+        if freed > 0 {
+            eprintln!(
+                "[launcher] auto-prune: freed {:.1} MB from profile {id}",
+                freed as f64 / (1024.0 * 1024.0)
+            );
+        }
+    })
+    .await;
 }
 
 pub struct Tracker {
@@ -195,7 +221,7 @@ impl Tracker {
             // stays honest; `after_exit` waits for the browser that is really
             // there rather than for the shell that launched it.
             watch_lock(&profile_id, &udd, &mut rx).await;
-            finish_tracked(profile_id, gen, exit, started_at.elapsed().as_millis() as u64).await;
+            finish_tracked(profile_id, &udd, gen, exit, started_at.elapsed().as_millis() as u64).await;
         });
 
         pid
@@ -224,7 +250,7 @@ impl Tracker {
         let (tx, mut rx) = tokio::sync::mpsc::channel::<StopAck>(1);
 
         {
-            let mut g = self.inner.lock().unwrap();
+            let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             if g.contains_key(&profile_id) {
                 return false;
             }
@@ -236,7 +262,7 @@ impl Tracker {
 
         tokio::spawn(async move {
             watch_lock(&profile_id, &udd, &mut rx).await;
-            finish_tracked(profile_id, gen, exit, started_at.elapsed().as_millis() as u64).await;
+            finish_tracked(profile_id, &udd, gen, exit, started_at.elapsed().as_millis() as u64).await;
         });
 
         true
@@ -312,7 +338,7 @@ impl Tracker {
     /// `timeout` for them to exit.
     pub async fn kill_all(&self, timeout: Duration) {
         let ids: Vec<String> = {
-            let g = self.inner.lock().unwrap();
+            let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             g.keys().cloned().collect()
         };
         if ids.is_empty() {
@@ -621,19 +647,10 @@ fn after_exit(profile_id: &str, exit: &ExitHook, elapsed_ms: u64) -> bool {
         return false;
     }
     match exit {
-        // Bump the persisted total runtime and prune bloated media blobs/caches.
+        // Bump the persisted total runtime (the caller then prunes its caches: `prune_closed`).
         ExitHook::Local => {
             if let Err(e) = crate::space::profile::add_runtime(profile_id, elapsed_ms) {
                 eprintln!("[launcher] add_runtime({profile_id}) failed: {e}");
-            }
-            if let Ok(udd) = crate::space::profile::user_data_dir(profile_id) {
-                let freed = crate::store::prune_profile_bloat(&udd);
-                if freed > 0 {
-                    eprintln!(
-                        "[launcher] auto-prune: freed {:.1} MB from profile {profile_id}",
-                        freed as f64 / (1024.0 * 1024.0)
-                    );
-                }
             }
         }
         // Tear down temporary profile (config + udd) on close.

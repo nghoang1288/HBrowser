@@ -2424,6 +2424,8 @@
   "settings.apiHelp": "Локальный HTTP API для скриптов, только на 127.0.0.1.",
   "settings.apiLearnMore": "Подробнее об API",
   "settings.apiPortLabel": "Порт",
+  "settings.uiCdpHelp": "Позволяет локальной программе подключиться к уже открытому браузеру. Пока он включён, любая программа на этом компьютере может управлять этим браузером и читать его cookie.",
+  "settings.uiCdpLabel": "Порт отладки для профилей, запущенных здесь",
   "settings.apiRegenerateBtn": "Перевыпустить токен",
   "settings.apiStatusLabel": "Статус",
   "settings.apiStatusOff": "Выключен",

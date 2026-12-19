@@ -386,7 +386,6 @@ async fn run_engine(binary: &Path, scratch: &Path, deadline: Duration) -> Result
     cmd.process_group(0); // its own group, so the kill below takes its helpers too
     #[cfg(target_os = "windows")]
     {
-        use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     }
     let mut child = cmd.spawn().context("start the engine for a GPU probe")?;

@@ -48,6 +48,16 @@ pub async fn download_mcp(dir: &Path) -> Result<PathBuf> {
         if rel.as_os_str().is_empty() {
             continue;
         }
+        // Every entry stays inside `dest`: a `..`, a root or a drive in its path
+        // would write wherever the archive says (`Entry::unpack` takes it as is).
+        if !rel.components().all(|c| matches!(c, std::path::Component::Normal(_))) {
+            anyhow::bail!("MCP archive has an entry outside its folder: {}", path.display());
+        }
+        // Links are not followed out of the folder either: the bundle holds plain files only.
+        let kind = entry.header().entry_type();
+        if kind.is_symlink() || kind.is_hard_link() {
+            continue;
+        }
         let out = dest.join(&rel);
         if entry.header().entry_type().is_dir() {
             std::fs::create_dir_all(&out)?;
